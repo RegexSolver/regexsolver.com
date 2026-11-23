@@ -8,7 +8,7 @@ import {
   generateFullSnippet,
   rustTab,
 } from "../lib/generateCode";
-import { ArrowLeftRight, ChevronDown } from "lucide-react";
+import { ArrowLeftRight } from "lucide-react";
 import { CustomCodeTabs } from "./CustomCodeTabs";
 import { DotGraph } from "./DotGraph";
 import {
@@ -24,6 +24,8 @@ import { MODELS, findModel, megabytes } from "../lib/models";
 import { REGEXSOLVER_VERSION } from "../lib/engineVersion";
 import { docsAt } from "../lib/docs";
 import { Link } from "./ui/Link";
+import { capLabel, inputBase, selectChevron } from "./ui/form";
+import { StringsReadout } from "./StringsReadout";
 
 /* Each operation carries a one-line description and a worked example. The
    example only prefills the initial state and ?op= deep links without inputs:
@@ -216,76 +218,6 @@ const OPS: Op[] = [
 
 const DEFAULT_OP = OPS.find((o) => o.value === "intersection")!;
 
-const capLabel =
-  "font-mono text-[0.6875rem] font-medium tracking-[0.14em] text-muted-foreground";
-const inputBase =
-  "h-11 rounded-[var(--radius)] border border-rule bg-background px-3 py-2 text-sm font-mono transition-colors focus:border-set-a";
-
-/* appearance-none strips the native dropdown arrow, so every <select> carries
-   its own — without it the control is indistinguishable from a text input. */
-const selectChevron = (
-  <ChevronDown
-    aria-hidden
-    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-  />
-);
-
-/* Generated strings render as one chip per string, revealed left to right in
-   generation order — the order IS the feature being demonstrated. Quoted via
-   JSON.stringify so the empty string, spaces and escapes stay visible. */
-const StringsReadout = ({ values }: { values: string[] }) => {
-  const [shown, setShown] = useState(0);
-  // Restarts the typewriter whenever `values` changes; the reset is the point.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setShown(0);
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setShown(values.length);
-      return;
-    }
-    let i = 0;
-    const id = window.setInterval(() => {
-      i += 1;
-      setShown(i);
-      if (i >= values.length) window.clearInterval(id);
-    }, 70);
-    return () => window.clearInterval(id);
-  }, [values]);
-
-  if (values.length === 0)
-    return (
-      <span className="text-muted-foreground">
-        no strings: nothing matches within these bounds
-      </span>
-    );
-
-  return (
-    <>
-      {/* The reveal is visual only: the enclosing readout is a live region,
-          so this full list is announced once while the chips stay hidden
-          from the accessibility tree. */}
-      <span className="sr-only">
-        {values.map((s) => JSON.stringify(s)).join(", ")}
-      </span>
-      <span aria-hidden className="flex flex-wrap gap-x-2 gap-y-1.5 min-w-0">
-        {values.slice(0, shown).map((s, i) => (
-          <span
-            key={i}
-            className="is-computed font-medium break-all rounded-[2px] border border-rule bg-background px-1.5 py-0.5"
-          >
-            {JSON.stringify(s)}
-          </span>
-        ))}
-        {shown < values.length && (
-          <span className="inline-block w-[0.5em] bg-overlap animate-pulse">
-            &nbsp;
-          </span>
-        )}
-      </span>
-    </>
-  );
-};
-
 /* The live demo: an operation, its patterns, the result computed in the
    browser (lib/engine.ts), and the same call as a Rust program. An operation
    that returns a term shows it as its automaton or as a pattern (`format`); a
@@ -402,10 +334,8 @@ export const Demo = ({ syncUrl = false }: { syncUrl?: boolean }) => {
     if (syncUrl) preloadEngine();
   }, [syncUrl]);
 
-  // …and written back on every change, so the current inputs can be shared
-  // by copying the address bar (replaceState: no history spam while typing).
-  useEffect(() => {
-    if (!syncUrl || !urlLoaded) return;
+  // The inputs as a query string: the /demo/ notebook opens it.
+  const query = useMemo(() => {
     const params = new URLSearchParams();
     params.set("op", operation);
     params.set("a", regex1);
@@ -421,14 +351,8 @@ export const Demo = ({ syncUrl = false }: { syncUrl?: boolean }) => {
       params.set("pathOrder", pathOrder);
       params.set("characterOrder", characterOrder);
     }
-    window.history.replaceState(
-      null,
-      "",
-      `${window.location.pathname}?${params.toString()}`,
-    );
+    return params.toString();
   }, [
-    syncUrl,
-    urlLoaded,
     operation,
     regex1,
     regex2,
@@ -442,6 +366,13 @@ export const Demo = ({ syncUrl = false }: { syncUrl?: boolean }) => {
     returnsTerm,
     format,
   ]);
+
+  // …and written back on every change, so the current inputs can be shared
+  // by copying the address bar (replaceState: no history spam while typing).
+  useEffect(() => {
+    if (!syncUrl || !urlLoaded) return;
+    window.history.replaceState(null, "", `${window.location.pathname}?${query}`);
+  }, [syncUrl, urlLoaded, query]);
 
   const currentParams = useMemo(() => {
     return JSON.stringify({
@@ -980,6 +911,18 @@ export const Demo = ({ syncUrl = false }: { syncUrl?: boolean }) => {
               >
                 {copied ? "COPIED" : "COPY"}
               </button>
+            )}
+            {!syncUrl && (
+              <Link
+                to={`/demo/?${query}`}
+                className={`${capLabel} hover:text-foreground transition-colors ml-auto`}
+                onClick={() => {
+                  if (analyticsEnabled)
+                    posthog.capture("demo_opened_in_notebook", { operation });
+                }}
+              >
+                OPEN IN THE NOTEBOOK
+              </Link>
             )}
           </div>
         </div>

@@ -8,7 +8,7 @@ import { DemoPage } from "@/views/DemoPage";
 const title = "Live Demo";
 const metaTitle = "Live Demo: try regex set operations online";
 const description =
-  "Try RegexSolver in your browser: intersect, subtract and compare regex patterns, count matches, generate strings.";
+  "A regex notebook in your browser: combine patterns line by line, count their strings, compare them, and get the same program in Rust.";
 
 export const metadata: Metadata = {
   title: metaTitle,

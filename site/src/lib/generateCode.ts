@@ -212,3 +212,120 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 export const rustTab = (code: string) => [
   { label: "Rust", value: "rust", language: "rust", code },
 ];
+
+/* A notebook line, as the engine reports it: its Rust statement, or the line
+   number of a line that does not parse. */
+export type NotebookLine = { line: number; name: string | null; rust: string | null };
+
+/* What the notebook's inspector shows: the program prints the same. */
+export type NotebookView = {
+  tab: "facts" | "strings" | "match" | "compare" | "convert";
+  target: string;
+  other?: string;
+  /** Convert's format: "automaton", "state_elimination" or a model name. */
+  format?: string;
+  inputs?: string[];
+  limit?: number;
+  offset?: number;
+  pathOrder?: string;
+  characterOrder?: string;
+};
+
+/* Whether the notebook's program loads a model from the Hub, which needs the
+   crate's `neural-synthesis-hub` feature. */
+export const usesModel = (view: NotebookView) =>
+  view.tab === "convert" &&
+  view.format !== undefined &&
+  view.format !== "automaton" &&
+  view.format !== "state_elimination";
+
+/* The notebook as a program: each line's statement (written by the engine),
+   then what the open tab shows about the selected line. */
+export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookView): string {
+  const t = view.target;
+  const imports = ["use regexsolver::Term;"];
+  let body: string[];
+  switch (view.tab) {
+    case "facts":
+      body = [
+        `println!("{:?}", ${t}.cardinality()?);`,
+        `println!("{:?}", ${t}.length());`,
+        `println!("{}", ${t}.is_finite()?);`,
+      ];
+      break;
+    case "strings": {
+      const options = generationOptions(view);
+      imports.push(
+        options.startsWith("GenerationOptions")
+          ? "use regexsolver::fast_automaton::{CharacterOrder, GenerationOptions, PathOrder};"
+          : "use regexsolver::fast_automaton::PathOrder;",
+      );
+      body = [
+        `for s in ${t}.minimize()?.generate_strings(${view.limit ?? 12}, ${view.offset ?? 0}, ${options})? {`,
+        '    println!("{s}");',
+        "}",
+      ];
+      break;
+    }
+    case "match":
+      body = (view.inputs ?? [])
+        .filter((s) => s.length > 0)
+        .slice(0, 6)
+        .map((s) => `println!("{}", ${t}.is_match(${JSON.stringify(s)})?);`);
+      break;
+    case "compare": {
+      const o = view.other ?? t;
+      imports.push("use regexsolver::fast_automaton::PathOrder;");
+      body = [
+        `println!("{}", ${t}.equivalent(&${o})?);`,
+        `println!("{}", ${t}.subset(&${o})?);`,
+        `let only = ${t}.difference(&${o})?;`,
+        `println!("{:?}", only.generate_strings(3, 0, PathOrder::Sweep)?);`,
+      ];
+      break;
+    }
+    case "convert":
+      if (view.format === "automaton") {
+        body = [`println!("{}", ${t}.minimize()?.to_automaton()?.to_dot());`];
+      } else if (usesModel(view)) {
+        imports.push("use regexsolver::neural_synthesis::{Device, NeuralSynthesizer};");
+        body = [
+          "let synthesizer = NeuralSynthesizer::from_hub(",
+          `    "alexvbrdn/${view.format}",`,
+          "    Device::best_available(),",
+          ")?;",
+          `println!("{}", ${t}.minimize()?.to_pattern_with(&synthesizer)?);`,
+        ];
+      } else {
+        body = [`println!("{}", ${t}.minimize()?.to_pattern()?);`];
+      }
+      break;
+  }
+  const declarations = lines.map(
+    (l) => l.rust ?? `// Line ${l.line} has an error and is left out.`,
+  );
+  return `${imports.join("\n")}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+${[...declarations, "", ...body]
+  .map((line) => (line ? `    ${line}` : ""))
+  .join("\n")}
+    Ok(())
+}`;
+}
+
+/* The notebook's program as CustomCodeTabs tabs: main.rs and Cargo.toml. */
+export function notebookTabs(code: string, version: string, model: boolean) {
+  const dependency = model
+    ? `regexsolver = { version = "${version}", features = ["neural-synthesis-hub"] }`
+    : `regexsolver = "${version}"`;
+  return [
+    { label: "main.rs", value: "rust", language: "rust", code },
+    {
+      label: "Cargo.toml",
+      value: "toml",
+      language: "toml",
+      code: `[dependencies]\n${dependency}`,
+    },
+  ];
+}

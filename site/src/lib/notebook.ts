@@ -1,0 +1,241 @@
+/* The notebook demo's state: what each line is (`status`, run as the visitor
+   types), the analyses of a line (computed when a tab first shows them, then
+   kept), and the address bar that carries a notebook.
+
+   An analysis is keyed by the line's `key` (wasm/src/notebook.rs), which
+   changes when the line's term changes and only then: editing one line keeps
+   every analysis of the lines it does not reach. */
+
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { EngineUnavailableError, notebook } from "./engine";
+import type { Model } from "./models";
+
+export type LineStatus = {
+  line: number;
+  name: string | null;
+  key: string | null;
+  deps: string[];
+  rust: string | null;
+  length: [number | null, number | null] | null;
+  error: { message: string; from: number; to: number } | null;
+};
+
+export type Facts = {
+  cardinality:
+    | { kind: "integer"; value: number }
+    | { kind: "infinite" }
+    | { kind: "bigInteger" };
+  length: [number | null, number | null];
+  states: number;
+  finite: boolean;
+  empty: boolean;
+  total: boolean;
+};
+
+export type Comparison = {
+  equivalent: boolean;
+  subset: boolean;
+  superset: boolean;
+  disjoint: boolean;
+  onlyTarget: string[];
+  onlyOther: string[];
+};
+
+export type Conversion = { type: "regex" | "dot"; value: string };
+
+export const TABS = ["facts", "strings", "match", "compare", "convert"] as const;
+export type Tab = (typeof TABS)[number];
+
+/* Time between the last keystroke and running the notebook. */
+const STATUS_DELAY_MS = 200;
+
+/* The lines of `source`, run after the visitor stops typing. While a run is
+   under way the previous lines stay, so the editor never flickers. */
+export function useStatus(source: string) {
+  const [lines, setLines] = useState<LineStatus[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const latest = useRef(0);
+  useEffect(() => {
+    const run = ++latest.current;
+    const timer = setTimeout(
+      () => {
+        notebook<{ lines: LineStatus[] }>({ source, analysis: { kind: "status" } })
+          .then((answer) => {
+            if (run !== latest.current) return;
+            setLines(answer.lines);
+            setError(null);
+          })
+          .catch((err: Error) => {
+            if (run === latest.current) setError(err.message);
+          });
+      },
+      // The first run is not a keystroke: no wait.
+      run === 1 ? 0 : STATUS_DELAY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [source]);
+  return { lines, error };
+}
+
+/* ---- Analyses ---- */
+
+type Answer = { data?: unknown; error?: string };
+
+const answers = new Map<string, Answer>();
+const running = new Map<string, Promise<void>>();
+const listeners = new Set<() => void>();
+let version = 0;
+
+function changed() {
+  version++;
+  listeners.forEach((listener) => listener());
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/* Re-renders the caller whenever an analysis lands or starts; returns a
+   number that changes each time. */
+export function useAnswers() {
+  return useSyncExternalStore(
+    subscribe,
+    () => version,
+    () => 0,
+  );
+}
+
+/* The answer to `cacheKey`, if it has been computed. */
+export function peek<T>(cacheKey: string | null): { data?: T; error?: string } | undefined {
+  return cacheKey ? (answers.get(cacheKey) as { data?: T; error?: string }) : undefined;
+}
+
+export function isRunning(cacheKey: string | null) {
+  return !!cacheKey && running.has(cacheKey);
+}
+
+/* Computes `request` once under `cacheKey`. An engine that could not load is
+   not an answer: the next call tries again. */
+export function analyze(cacheKey: string, request: object, model?: Model): Promise<void> {
+  if (answers.has(cacheKey)) return Promise.resolve();
+  const inFlight = running.get(cacheKey);
+  if (inFlight) return inFlight;
+  const run = notebook(request, model)
+    .then(
+      (data) => {
+        answers.set(cacheKey, { data });
+      },
+      (err: Error) => {
+        if (!(err instanceof EngineUnavailableError))
+          answers.set(cacheKey, { error: err.message });
+        else throw err;
+      },
+    )
+    .finally(() => {
+      running.delete(cacheKey);
+      changed();
+    });
+  running.set(cacheKey, run);
+  changed();
+  return run;
+}
+
+/* The cache key of an analysis of the line whose key is `lineKey`. */
+export const analysisKey = (kind: string, lineKey: string, extra = "") =>
+  `${kind}:${lineKey}:${extra}`;
+
+/* ---- The address bar ---- */
+
+/* `source` as a compact, URL-safe string: deflated, then base64url. */
+export async function encodeSource(source: string): Promise<string> {
+  const stream = new Blob([source])
+    .stream()
+    .pipeThrough(new CompressionStream("deflate-raw"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  let binary = "";
+  bytes.forEach((b) => (binary += String.fromCharCode(b)));
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export async function decodeSource(encoded: string): Promise<string> {
+  const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  const stream = new Blob([bytes])
+    .stream()
+    .pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Response(stream).text();
+}
+
+/* `pattern` as a notebook string: raw when it has backslashes or quotes, the
+   way the engine writes Rust (`literal` in wasm/src/notebook.rs). */
+export function patternLiteral(pattern: string): string {
+  const control = /[\u0000-\u001f\u007f]/;
+  if (control.test(pattern) || pattern.includes('"#')) {
+    const escaped = pattern
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`);
+    return `"${escaped}"`;
+  }
+  if (!/[\\"]/.test(pattern)) return `"${pattern}"`;
+  if (!pattern.includes('"')) return `r"${pattern}"`;
+  return `r#"${pattern}"#`;
+}
+
+export type Opening = {
+  source: string;
+  line: string;
+  other?: string;
+  tab: Tab;
+  format?: string;
+};
+
+const MANY = new Set(["union", "intersection", "symmetric_difference", "concat"]);
+
+/* A link to the former one-operation demo (?op=…&a=…&b=…), as a notebook:
+   its patterns as lines, its operation as the line it opens on. */
+export function fromLegacy(params: URLSearchParams): Opening | null {
+  const op = params.get("op");
+  const a = params.get("a");
+  if (!op || a === null) return null;
+  const b = params.get("b") ?? "";
+  const format = params.get("format") ?? undefined;
+  const lines = [`a = ${patternLiteral(a)}`];
+  const two = (rest: string) =>
+    [...lines, `b = ${patternLiteral(b)}`, rest].filter(Boolean).join("\n");
+  if (MANY.has(op))
+    return { source: two(`result = a.${op}([&b])`), line: "result", tab: "convert", format };
+  if (op === "difference")
+    return { source: two("result = a.difference(&b)"), line: "result", tab: "convert", format };
+  if (op === "equivalent" || op === "subset")
+    return { source: two(""), line: "a", other: "b", tab: "compare" };
+  if (op === "complement")
+    return {
+      source: [...lines, "result = a.complement()"].join("\n"),
+      line: "result",
+      tab: "convert",
+      format,
+    };
+  if (op === "repeat") {
+    const min = parseInt(params.get("min") ?? "", 10) || 0;
+    const max = parseInt(params.get("max") ?? "", 10);
+    const range = Number.isFinite(max) ? `${min}..=${max}` : `${min}..`;
+    return {
+      source: [...lines, `result = a.repeat(${range})`].join("\n"),
+      line: "result",
+      tab: "convert",
+      format,
+    };
+  }
+  const tab: Tab =
+    op === "strings" ? "strings" : op === "convert" || op === "dot" ? "convert" : "facts";
+  return {
+    source: lines.join("\n"),
+    line: "a",
+    tab,
+    format: op === "dot" ? "automaton" : format,
+  };
+}
