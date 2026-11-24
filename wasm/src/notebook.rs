@@ -161,7 +161,8 @@ type Span = (usize, usize);
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Ident(String),
-    Pattern(String),
+    /// The pattern, and where each of its bytes is in the line.
+    Pattern(String, Vec<usize>),
     Int(u32),
     Punct(char),
 }
@@ -189,9 +190,9 @@ fn lex(line: &str) -> Result<Vec<Token>, ParseError> {
             break;
         }
         if c == '/' {
-            let (pattern, end) = lex_pattern(line, i)?;
+            let (pattern, offsets, end) = lex_pattern(line, i)?;
             tokens.push(Token {
-                tok: Tok::Pattern(pattern),
+                tok: Tok::Pattern(pattern, offsets),
                 span: (i, end),
             });
             i = end;
@@ -242,24 +243,34 @@ fn lex(line: &str) -> Result<Vec<Token>, ParseError> {
 }
 
 /// A `/…/` pattern starting at `start`: the pattern, with `\/` read as `/`
-/// and every other escape left for the pattern, and the offset after it.
-fn lex_pattern(line: &str, start: usize) -> Result<(String, usize), ParseError> {
+/// and every other escape left for the pattern; where each byte of the
+/// pattern is in the line, then where the closing slash is; and the offset
+/// after the pattern.
+fn lex_pattern(line: &str, start: usize) -> Result<(String, Vec<usize>, usize), ParseError> {
     let mut pattern = String::new();
+    let mut offsets = vec![];
+    let mut push = |pattern: &mut String, ch: char, at: usize| {
+        pattern.push(ch);
+        offsets.extend(std::iter::repeat_n(at, ch.len_utf8()));
+    };
     let mut chars = line[start + 1..]
         .char_indices()
         .map(|(k, ch)| (start + 1 + k, ch));
     while let Some((k, ch)) = chars.next() {
         match ch {
-            '/' => return Ok((pattern, k + 1)),
+            '/' => {
+                offsets.push(k);
+                return Ok((pattern, offsets, k + 1));
+            }
             '\\' => match chars.next() {
-                Some((_, '/')) => pattern.push('/'),
-                Some((_, next)) => {
-                    pattern.push('\\');
-                    pattern.push(next);
+                Some((_, '/')) => push(&mut pattern, '/', k),
+                Some((at, next)) => {
+                    push(&mut pattern, '\\', k);
+                    push(&mut pattern, next, at);
                 }
-                None => pattern.push('\\'),
+                None => push(&mut pattern, '\\', k),
             },
-            ch => pattern.push(ch),
+            ch => push(&mut pattern, ch, k),
         }
     }
     Err((
@@ -272,6 +283,9 @@ fn lex_pattern(line: &str, start: usize) -> Result<(String, usize), ParseError> 
 enum Expr {
     Pattern {
         pattern: String,
+        /// Where each byte of `pattern` is in the line, then its closing
+        /// slash.
+        offsets: Vec<usize>,
         span: Span,
     },
     Ref {
@@ -376,12 +390,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `name = expr`, or a bare `expr`, whose name is left empty for the
+    /// notebook to give.
     fn line(&mut self) -> Result<Line, ParseError> {
-        let (name, name_span) = self.ident("a name, as in `a = /[a-z]+/`")?;
-        if name == "let" {
-            return Err(("No `let` here: write `name = …`.".into(), name_span));
+        if matches!(self.peek(), Some(Tok::Ident(i)) if i == "let") {
+            return Err(("No `let` here: write `name = …`.".into(), self.here()));
         }
-        self.expect('=', "`=` after the name")?;
+        let named = matches!(self.peek(), Some(Tok::Ident(_)))
+            && self.tokens.get(self.pos + 1).map(|t| &t.tok) == Some(&Tok::Punct('='));
+        let (name, name_span) = if named {
+            let name = self.ident("a name")?;
+            self.pos += 1;
+            name
+        } else {
+            (String::new(), (0, 0))
+        };
         let expr = self.expr()?;
         if self.pos < self.tokens.len() {
             return Err(("Expected the end of the line.".into(), self.here()));
@@ -417,10 +440,11 @@ impl<'a> Parser<'a> {
     fn atom(&mut self) -> Result<Expr, ParseError> {
         let span = self.here();
         match self.peek() {
-            Some(Tok::Pattern(pattern)) => {
+            Some(Tok::Pattern(pattern, offsets)) => {
                 self.pos += 1;
                 Ok(Expr::Pattern {
                     pattern: pattern.clone(),
+                    offsets: offsets.clone(),
                     span,
                 })
             }
@@ -723,18 +747,20 @@ impl Notebook {
             match parse_line(text) {
                 Parsed::Blank => continue,
                 Parsed::Error { name, error } => {
+                    let name = name.unwrap_or_else(|| unnamed(number));
                     // Lines that read it say it has an error, not that it is
                     // missing.
-                    if let Some(name) = &name {
-                        defined.entry(name.clone()).or_insert(number);
-                    }
-                    entry.name = name;
+                    defined.entry(name.clone()).or_insert(number);
+                    entry.name = Some(name);
                     entry.error = Some(LineError {
                         message: error.0,
                         span: error.1,
                     });
                 }
-                Parsed::Line(line) => {
+                Parsed::Line(mut line) => {
+                    if line.name.is_empty() {
+                        line.name = unnamed(number);
+                    }
                     entry.name = Some(line.name.clone());
                     let mut refs = vec![];
                     line.expr.refs(&mut refs);
@@ -854,13 +880,54 @@ impl Notebook {
     }
 }
 
+/// The name a line without one gets: `_3` for line 3. Other lines can read it
+/// by that name, and the Rust program declares it so.
+fn unnamed(number: usize) -> String {
+    format!("_{number}")
+}
+
+/// Why `pattern` does not parse, pointing at the part at fault: the engine
+/// reports a pattern's syntax errors without their place, `regex-syntax` (the
+/// parser it uses) with it.
+fn syntax_error(pattern: &str, offsets: &[usize]) -> Option<LineError> {
+    // Patterns the engine reads before parsing (`RegularExpression::parse`).
+    if pattern.is_empty() || pattern == "[]" {
+        return None;
+    }
+    let err = regex_syntax::ParserBuilder::new()
+        .dot_matches_new_line(true)
+        .build()
+        .parse(pattern)
+        .err()?;
+    let (span, kind) = match &err {
+        regex_syntax::Error::Parse(e) => (*e.span(), e.kind().to_string()),
+        regex_syntax::Error::Translate(e) => (*e.span(), e.kind().to_string()),
+        _ => return None,
+    };
+    let at = |byte: usize| offsets[byte.min(offsets.len() - 1)];
+    let from = at(span.start.offset);
+    let mut chars = kind.chars();
+    let first = chars.next().map(|c| c.to_uppercase().collect::<String>());
+    Some(LineError {
+        message: format!("{}{}.", first.unwrap_or_default(), chars.as_str()),
+        span: (from, at(span.end.offset).max(from + 1)),
+    })
+}
+
 fn eval(expr: &Expr, deps: &HashMap<String, Term>) -> Result<Term, LineError> {
     let fail = |err: EngineError| LineError {
         message: describe(&err),
         span: expr.span(),
     };
     match expr {
-        Expr::Pattern { pattern, .. } => Term::from_pattern(pattern).map_err(fail),
+        Expr::Pattern {
+            pattern, offsets, ..
+        } => {
+            if let Some(error) = syntax_error(pattern, offsets) {
+                return Err(error);
+            }
+            Term::from_pattern(pattern).map_err(fail)
+        }
         Expr::Ref { name, .. } => Ok(deps[name].clone()),
         Expr::Call {
             receiver,
@@ -1195,6 +1262,32 @@ diff = before.symmetric_difference(after)"#;
             ("`b` is not defined above.".into(), 14, 15),
             error("c = /é/.union(b)", 0)
         );
+    }
+
+    #[test]
+    fn lines_without_a_name() {
+        let lines = lines("a = /x/\na.union(/y/)\n/z+/\n_2.complement()");
+        assert!(lines.iter().all(|l| l["error"].is_null()), "{lines:?}");
+        assert_eq!("_2", lines[1]["name"]);
+        assert_eq!(
+            "let _2 = a.union([&Term::from_pattern(\"y\")?])?;",
+            lines[1]["rust"]
+        );
+        assert_eq!("let _3: Term = \"z+\".parse()?;", lines[2]["rust"]);
+        assert_eq!(json!(["_2"]), lines[3]["deps"]);
+        // A line that does not parse is still a line the inspector can show.
+        assert_eq!("_1", super::tests::lines("a.union(")[0]["name"]);
+    }
+
+    #[test]
+    fn pattern_errors_point_inside_the_pattern() {
+        assert_eq!(("Unclosed group.".into(), 5, 6), error("a = /(ab/", 0));
+        // Offsets go through `\/`, which is one character in the pattern.
+        assert_eq!(("Unclosed group.".into(), 8, 9), error(r"a = /\/x(ab/", 0));
+        let (message, from, to) = error("a = /[a-z/", 0);
+        assert_eq!("Unclosed character class.", message);
+        assert_eq!((5, 6), (from, to));
+        assert_eq!(("Unopened group.".into(), 7, 8), error("a = /ab)/", 0));
     }
 
     #[test]
