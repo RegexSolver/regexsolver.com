@@ -51,7 +51,7 @@ type TokenState = { pattern: boolean; depth: number };
 /* The tags a group's parentheses take, by depth, in turn. */
 const DEPTH_TAGS = ["paren", "squareBracket", "brace"] as const;
 
-/* A pattern sits between slashes (`\/` is a slash), `//` starts a comment:
+/* A pattern sits between slashes (`\/` is a slash), `#` starts a comment:
    the same reading as the engine's lexer (wasm/src/notebook.rs). Every line
    starts afresh. */
 const language = StreamLanguage.define<TokenState>({
@@ -82,7 +82,7 @@ const language = StreamLanguage.define<TokenState>({
       return "string";
     }
     if (stream.eatSpace()) return null;
-    if (stream.match("//")) {
+    if (stream.eat("#")) {
       stream.skipToEnd();
       return "comment";
     }
@@ -210,7 +210,7 @@ function context(text: string): "code" | "pattern" | "comment" {
     if (pattern) {
       if (c === "\\") i++;
       else if (c === "/") pattern = false;
-    } else if (c === "/" && text[i + 1] === "/") {
+    } else if (c === "#") {
       return "comment";
     } else if (c === "/") {
       pattern = true;

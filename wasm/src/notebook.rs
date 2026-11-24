@@ -153,7 +153,7 @@ pub fn operations() -> String {
 // A line is `name = expr`. An expression is a pattern between slashes
 // (`/[a-z]+/`, `\/` for a slash), the name of a line above, or either followed
 // by operations: `a.union(b, c).difference(/x/)`, `a.repeat(2, 3)`.
-// `//` starts a comment.
+// `#` starts a comment.
 
 /// Byte offsets in a line.
 type Span = (usize, usize);
@@ -186,7 +186,7 @@ fn lex(line: &str) -> Result<Vec<Token>, ParseError> {
             i += c.len_utf8();
             continue;
         }
-        if rest.starts_with("//") {
+        if c == '#' {
             break;
         }
         if c == '/' {
@@ -1173,9 +1173,9 @@ diff = before.symmetric_difference(after)"#;
 
     #[test]
     fn syntax() {
-        let source = "a = /x+/\n\n// a comment\nb = a.union(/y/, a) // trailing\nc = b.repeat(2, 3)\nd = c.repeat(2, _).complement()\ne = (a).repeat(4)";
+        let source = "a = /x+/\n\n# a comment\nb = a.union(/y/, a) # trailing\nc = b.repeat(2, 3)\nd = c.repeat(2, _).complement()\ne = (a).repeat(4)\nf = /a#b/ # a # in a pattern is the pattern's";
         let lines = lines(source);
-        assert_eq!(5, lines.len());
+        assert_eq!(6, lines.len());
         assert!(lines.iter().all(|l| l["error"].is_null()), "{lines:?}");
         assert_eq!(4, lines[1]["line"]);
         assert_eq!(
@@ -1185,6 +1185,7 @@ diff = before.symmetric_difference(after)"#;
         assert_eq!("let c = b.repeat(2..=3)?;", lines[2]["rust"]);
         assert_eq!("let d = c.repeat(2..)?.complement()?;", lines[3]["rust"]);
         assert_eq!("let e = a.repeat(4..=4)?;", lines[4]["rust"]);
+        assert_eq!("let f: Term = \"a#b\".parse()?;", lines[5]["rust"]);
         // x+ four times: at least four characters.
         assert_eq!(json!([4, null]), lines[4]["length"]);
     }
