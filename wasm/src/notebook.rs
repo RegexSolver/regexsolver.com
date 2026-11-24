@@ -1,5 +1,6 @@
-//! The notebook demo's engine: parses a notebook (one term per line, written
-//! in a subset of Rust), runs it, and answers the page's analyses of a line.
+//! The notebook demo's engine: parses a notebook (one term per line:
+//! `name = /pattern/` or `name = other.operation(…)`), runs it, and answers
+//! the page's analyses of a line.
 //!
 //! Every request carries the whole notebook. The page may terminate the worker
 //! at any time (`site/src/lib/engine.ts`), so nothing lives only here: the
@@ -33,11 +34,11 @@ const CACHE_SIZE: usize = 64;
 enum Shape {
     /// `()`
     Nothing,
-    /// `(&b)`
+    /// `(b)`
     One,
-    /// `([&b, &c])`
+    /// `(b, c)`
     Many,
-    /// `(2..=3)`
+    /// `(2)`, `(2, 3)`, `(2, _)`
     Range,
 }
 
@@ -45,9 +46,9 @@ impl Shape {
     fn signature(self) -> &'static str {
         match self {
             Shape::Nothing => "()",
-            Shape::One => "(&b)",
-            Shape::Many => "([&b, …])",
-            Shape::Range => "(min..=max)",
+            Shape::One => "(b)",
+            Shape::Many => "(b, …)",
+            Shape::Range => "(min, max)",
         }
     }
 }
@@ -148,6 +149,11 @@ pub fn operations() -> String {
 }
 
 // ---- Parsing ---------------------------------------------------------------
+//
+// A line is `name = expr`. An expression is a pattern between slashes
+// (`/[a-z]+/`, `\/` for a slash), the name of a line above, or either followed
+// by operations: `a.union(b, c).difference(/x/)`, `a.repeat(2, 3)`.
+// `//` starts a comment.
 
 /// Byte offsets in a line.
 type Span = (usize, usize);
@@ -155,9 +161,9 @@ type Span = (usize, usize);
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
     Ident(String),
-    Str(String),
+    Pattern(String),
     Int(u32),
-    Punct(&'static str),
+    Punct(char),
 }
 
 #[derive(Debug, Clone)]
@@ -168,17 +174,13 @@ struct Token {
 
 type ParseError = (String, Span);
 
-const PUNCTS: &[&str] = &[
-    "..=", "..", "::", "=", ".", "(", ")", "[", "]", "&", ",", "?", ";", ":", "<", ">",
-];
-
 fn lex(line: &str) -> Result<Vec<Token>, ParseError> {
-    let bytes = line.as_bytes();
     let mut tokens = vec![];
     let mut i = 0;
     while i < line.len() {
         let rest = &line[i..];
         let c = rest.chars().next().expect("not at the end");
+        let one = (i, i + c.len_utf8());
         if c.is_whitespace() {
             i += c.len_utf8();
             continue;
@@ -186,28 +188,10 @@ fn lex(line: &str) -> Result<Vec<Token>, ParseError> {
         if rest.starts_with("//") {
             break;
         }
-        // A raw string: r"…", r#"…"#, …
-        if c == 'r' {
-            let hashes = rest[1..].bytes().take_while(|&b| b == b'#').count();
-            if bytes.get(i + 1 + hashes) == Some(&b'"') {
-                let open = i + 2 + hashes;
-                let close = format!("\"{}", "#".repeat(hashes));
-                let Some(len) = line[open..].find(&close) else {
-                    return Err(("This string is never closed.".into(), (i, line.len())));
-                };
-                let end = open + len + close.len();
-                tokens.push(Token {
-                    tok: Tok::Str(line[open..open + len].into()),
-                    span: (i, end),
-                });
-                i = end;
-                continue;
-            }
-        }
-        if c == '"' {
-            let (value, end) = lex_string(line, i)?;
+        if c == '/' {
+            let (pattern, end) = lex_pattern(line, i)?;
             tokens.push(Token {
-                tok: Tok::Str(value),
+                tok: Tok::Pattern(pattern),
                 span: (i, end),
             });
             i = end;
@@ -238,68 +222,50 @@ fn lex(line: &str) -> Result<Vec<Token>, ParseError> {
             i += len;
             continue;
         }
-        let Some(&punct) = PUNCTS.iter().find(|p| rest.starts_with(**p)) else {
-            return Err((format!("Unexpected `{c}`."), (i, i + c.len_utf8())));
+        let message = match c {
+            '=' | '.' | '(' | ')' | ',' => {
+                tokens.push(Token {
+                    tok: Tok::Punct(c),
+                    span: one,
+                });
+                i += 1;
+                continue;
+            }
+            '"' | '\'' => "Write a pattern between slashes: /…/.".to_string(),
+            '&' => "No `&` here: write `a.union(b)`.".to_string(),
+            '[' | ']' => "No brackets here: list the terms, as in `a.union(b, c)`.".to_string(),
+            c => format!("Unexpected `{c}`."),
         };
-        tokens.push(Token {
-            tok: Tok::Punct(punct),
-            span: (i, i + punct.len()),
-        });
-        i += punct.len();
+        return Err((message, one));
     }
     Ok(tokens)
 }
 
-/// A `"…"` string starting at `start`, with Rust's escapes: its value and the
-/// offset after its closing quote.
-fn lex_string(line: &str, start: usize) -> Result<(String, usize), ParseError> {
-    let mut value = String::new();
+/// A `/…/` pattern starting at `start`: the pattern, with `\/` read as `/`
+/// and every other escape left for the pattern, and the offset after it.
+fn lex_pattern(line: &str, start: usize) -> Result<(String, usize), ParseError> {
+    let mut pattern = String::new();
     let mut chars = line[start + 1..]
         .char_indices()
         .map(|(k, ch)| (start + 1 + k, ch));
     while let Some((k, ch)) = chars.next() {
         match ch {
-            '"' => return Ok((value, k + 1)),
-            '\\' => {
-                let Some((_, esc)) = chars.next() else { break };
-                match esc {
-                    '\\' => value.push('\\'),
-                    '"' => value.push('"'),
-                    '\'' => value.push('\''),
-                    'n' => value.push('\n'),
-                    't' => value.push('\t'),
-                    'r' => value.push('\r'),
-                    '0' => value.push('\0'),
-                    'u' => {
-                        let rest = &line[k + 2..];
-                        let code = rest
-                            .strip_prefix('{')
-                            .and_then(|r| r.split_once('}'))
-                            .and_then(|(hex, _)| u32::from_str_radix(hex, 16).ok())
-                            .and_then(char::from_u32);
-                        let Some(code) = code else {
-                            return Err(("Write a code point as \\u{…}.".into(), (k, k + 2)));
-                        };
-                        value.push(code);
-                        let close = rest.find('}').expect("checked above");
-                        for _ in 0..=close {
-                            chars.next();
-                        }
-                    }
-                    other => {
-                        return Err((
-                            format!(
-                                "`\\{other}` is not a Rust string escape: write the pattern as r\"…\", or double the backslash."
-                            ),
-                            (k, k + 1 + other.len_utf8()),
-                        ));
-                    }
+            '/' => return Ok((pattern, k + 1)),
+            '\\' => match chars.next() {
+                Some((_, '/')) => pattern.push('/'),
+                Some((_, next)) => {
+                    pattern.push('\\');
+                    pattern.push(next);
                 }
-            }
-            ch => value.push(ch),
+                None => pattern.push('\\'),
+            },
+            ch => pattern.push(ch),
         }
     }
-    Err(("This string is never closed.".into(), (start, line.len())))
+    Err((
+        "This pattern is never closed: end it with /.".into(),
+        (start, line.len()),
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -323,7 +289,8 @@ enum Expr {
 #[derive(Debug, Clone)]
 enum Args {
     Terms(Vec<Expr>),
-    Range(Bound<u32>, Bound<u32>),
+    /// `repeat(min)`, `repeat(min, max)`, `repeat(min, _)`.
+    Range(u32, Option<u32>),
 }
 
 impl Expr {
@@ -371,10 +338,6 @@ impl<'a> Parser<'a> {
         self.tokens.get(self.pos).map(|t| &t.tok)
     }
 
-    fn peek_at(&self, ahead: usize) -> Option<&'a Tok> {
-        self.tokens.get(self.pos + ahead).map(|t| &t.tok)
-    }
-
     fn here(&self) -> Span {
         self.tokens
             .get(self.pos)
@@ -385,8 +348,8 @@ impl<'a> Parser<'a> {
         self.tokens[self.pos - 1].span.1
     }
 
-    fn eat(&mut self, punct: &str) -> bool {
-        if matches!(self.peek(), Some(Tok::Punct(p)) if *p == punct) {
+    fn eat(&mut self, punct: char) -> bool {
+        if self.peek() == Some(&Tok::Punct(punct)) {
             self.pos += 1;
             true
         } else {
@@ -394,16 +357,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn eat_ident(&mut self, ident: &str) -> bool {
-        if matches!(self.peek(), Some(Tok::Ident(i)) if i == ident) {
-            self.pos += 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn expect(&mut self, punct: &str, what: &str) -> Result<(), ParseError> {
+    fn expect(&mut self, punct: char, what: &str) -> Result<(), ParseError> {
         if self.eat(punct) {
             Ok(())
         } else {
@@ -423,18 +377,12 @@ impl<'a> Parser<'a> {
     }
 
     fn line(&mut self) -> Result<Line, ParseError> {
-        self.eat_ident("let");
-        let (name, name_span) = self.ident("a name, as in `a = \"[a-z]+\"`")?;
-        if self.eat(":") {
-            // `: Term`, `: regexsolver::Term`
-            self.ident("a type")?;
-            while self.eat("::") {
-                self.ident("a type")?;
-            }
+        let (name, name_span) = self.ident("a name, as in `a = /[a-z]+/`")?;
+        if name == "let" {
+            return Err(("No `let` here: write `name = …`.".into(), name_span));
         }
-        self.expect("=", "`=` after the name")?;
+        self.expect('=', "`=` after the name")?;
         let expr = self.expr()?;
-        self.eat(";");
         if self.pos < self.tokens.len() {
             return Err(("Expected the end of the line.".into(), self.here()));
         }
@@ -447,17 +395,15 @@ impl<'a> Parser<'a> {
 
     fn expr(&mut self) -> Result<Expr, ParseError> {
         let mut expr = self.atom()?;
-        while self.peek() == Some(&Tok::Punct(".")) {
+        while self.eat('.') {
             let start = expr.span().0;
-            self.pos += 1;
             let (method, method_span) = self.ident("an operation after `.`")?;
             let Some(operation) = OPERATIONS.iter().find(|op| op.name == method) else {
                 return Err((format!("A term has no operation `{method}`."), method_span));
             };
-            self.expect("(", &format!("`(` after `{method}`"))?;
+            self.expect('(', &format!("`(` after `{method}`"))?;
             let args = self.args(operation)?;
-            self.expect(")", &format!("`)` to close `{method}(`"))?;
-            self.eat("?");
+            self.expect(')', &format!("`)` to close `{method}(`"))?;
             expr = Expr::Call {
                 receiver: Box::new(expr),
                 operation,
@@ -471,48 +417,11 @@ impl<'a> Parser<'a> {
     fn atom(&mut self) -> Result<Expr, ParseError> {
         let span = self.here();
         match self.peek() {
-            Some(Tok::Str(pattern)) => {
+            Some(Tok::Pattern(pattern)) => {
                 self.pos += 1;
-                // `"…".parse()?` and `"…".parse::<Term>()?`
-                if self.peek() == Some(&Tok::Punct("."))
-                    && matches!(self.peek_at(1), Some(Tok::Ident(i)) if i == "parse")
-                {
-                    self.pos += 2;
-                    if self.eat("::") {
-                        self.expect("<", "`<`")?;
-                        self.ident("a type")?;
-                        while self.eat("::") {
-                            self.ident("a type")?;
-                        }
-                        self.expect(">", "`>`")?;
-                    }
-                    self.expect("(", "`(`")?;
-                    self.expect(")", "`)`")?;
-                    self.eat("?");
-                }
                 Ok(Expr::Pattern {
                     pattern: pattern.clone(),
-                    span: (span.0, self.last_end()),
-                })
-            }
-            Some(Tok::Ident(name))
-                if name == "Term" && self.peek_at(1) == Some(&Tok::Punct("::")) =>
-            {
-                // `Term::from_pattern("…")?`
-                self.pos += 2;
-                if !self.eat_ident("from_pattern") {
-                    return Err(("Expected `Term::from_pattern(\"…\")`.".into(), self.here()));
-                }
-                self.expect("(", "`(`")?;
-                let Some(Tok::Str(pattern)) = self.peek() else {
-                    return Err(("Expected a pattern string.".into(), self.here()));
-                };
-                self.pos += 1;
-                self.expect(")", "`)`")?;
-                self.eat("?");
-                Ok(Expr::Pattern {
-                    pattern: pattern.clone(),
-                    span: (span.0, self.last_end()),
+                    span,
                 })
             }
             Some(Tok::Ident(name)) => {
@@ -522,48 +431,57 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
-            Some(Tok::Punct("(")) => {
+            Some(Tok::Punct('(')) => {
                 self.pos += 1;
                 let expr = self.expr()?;
-                self.expect(")", "`)`")?;
+                self.expect(')', "`)`")?;
                 Ok(expr)
             }
-            _ => Err((
-                "Expected a pattern string or the name of a line.".into(),
-                span,
-            )),
+            _ => Err(("Expected a /pattern/ or the name of a line.".into(), span)),
+        }
+    }
+
+    /// The terms between the parentheses, separated by commas.
+    fn terms(&mut self) -> Result<Vec<Expr>, ParseError> {
+        let mut terms = vec![];
+        if self.peek() == Some(&Tok::Punct(')')) {
+            return Ok(terms);
+        }
+        loop {
+            terms.push(self.expr()?);
+            if !self.eat(',') {
+                return Ok(terms);
+            }
         }
     }
 
     fn args(&mut self, operation: &Operation) -> Result<Args, ParseError> {
         let name = operation.name;
+        let start = self.here();
+        let count = |n: usize| match n {
+            1 => "one term".to_string(),
+            n => format!("{n} terms"),
+        };
         match operation.shape {
             Shape::Nothing => Ok(Args::Terms(vec![])),
             Shape::One => {
-                if self.peek() == Some(&Tok::Punct("[")) {
-                    return Err((format!("`{name}` takes one term: {name}(&b)."), self.here()));
+                let terms = self.terms()?;
+                if terms.len() != 1 {
+                    let span = (start.0, self.here().0.max(start.0 + 1));
+                    return Err((
+                        format!(
+                            "`{name}` takes one term, not {}: {name}(b).",
+                            count(terms.len())
+                        ),
+                        span,
+                    ));
                 }
-                self.expect("&", &format!("a term, as in {name}(&b)"))?;
-                Ok(Args::Terms(vec![self.expr()?]))
+                Ok(Args::Terms(terms))
             }
             Shape::Many => {
-                if !self.eat("[") {
-                    return Err((format!("`{name}` takes a list: {name}([&b])."), self.here()));
-                }
-                let mut terms = vec![];
-                loop {
-                    if self.eat("]") {
-                        break;
-                    }
-                    self.expect("&", &format!("a term, as in {name}([&b])"))?;
-                    terms.push(self.expr()?);
-                    if !self.eat(",") {
-                        self.expect("]", "`]`")?;
-                        break;
-                    }
-                }
+                let terms = self.terms()?;
                 if terms.is_empty() {
-                    return Err((format!("`{name}` needs at least one term."), self.here()));
+                    return Err((format!("`{name}` needs a term: {name}(b)."), self.here()));
                 }
                 Ok(Args::Terms(terms))
             }
@@ -575,31 +493,28 @@ impl<'a> Parser<'a> {
                     }
                     _ => None,
                 };
-                let min = int(self);
-                let inclusive = if self.eat("..=") {
-                    true
-                } else if self.eat("..") {
-                    false
-                } else {
+                let Some(min) = int(self) else {
                     return Err((
-                        format!("`{name}` takes a range, as in {name}(2..=3)."),
+                        format!(
+                            "`{name}` takes how many times: {name}(2), {name}(2, 3) or {name}(2, _)."
+                        ),
                         self.here(),
                     ));
                 };
-                let max = int(self);
-                if inclusive && max.is_none() {
-                    return Err((
-                        "Expected the end of the range after `..=`.".into(),
-                        self.here(),
-                    ));
+                if !self.eat(',') {
+                    return Ok(Args::Range(min, Some(min)));
                 }
-                let min = min.map_or(Bound::Unbounded, Bound::Included);
-                let max = match max {
-                    Some(n) if inclusive => Bound::Included(n),
-                    Some(n) => Bound::Excluded(n),
-                    None => Bound::Unbounded,
+                if matches!(self.peek(), Some(Tok::Ident(i)) if i == "_") {
+                    self.pos += 1;
+                    return Ok(Args::Range(min, None));
+                }
+                let Some(max) = int(self) else {
+                    return Err((
+                        "Expected the most times, or `_` for no limit.".into(),
+                        self.here(),
+                    ));
                 };
-                Ok(Args::Range(min, max))
+                Ok(Args::Range(min, Some(max)))
             }
         }
     }
@@ -646,9 +561,8 @@ fn parse_line(line: &str) -> Parsed {
 /// The name a line that does not parse is meant to define, if it says.
 fn name_of(line: &str) -> Option<String> {
     let line = line.trim_start();
-    let line = line.strip_prefix("let ").unwrap_or(line).trim_start();
     let len = line.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
-    (len > 0 && line[len..].trim_start().starts_with(['=', ':'])).then(|| line[..len].into())
+    (len > 0 && line[len..].trim_start().starts_with('=')).then(|| line[..len].into())
 }
 
 // ---- Rust ------------------------------------------------------------------
@@ -691,17 +605,8 @@ fn rust_expr(expr: &Expr) -> String {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Args::Range(min, max) => {
-                    let min = match min {
-                        Bound::Included(n) => n.to_string(),
-                        _ => String::new(),
-                    };
-                    match max {
-                        Bound::Included(n) => format!("{min}..={n}"),
-                        Bound::Excluded(n) => format!("{min}..{n}"),
-                        Bound::Unbounded => format!("{min}.."),
-                    }
-                }
+                Args::Range(min, Some(max)) => format!("{min}..={max}"),
+                Args::Range(min, None) => format!("{min}.."),
             };
             format!("{}.{}({args})?", rust_expr(receiver), operation.name)
         }
@@ -766,9 +671,7 @@ fn hash_expr(expr: &Expr, keys: &HashMap<String, u64>, h: &mut DefaultHasher) {
             hash_expr(receiver, keys, h);
             match args {
                 Args::Terms(terms) => terms.iter().for_each(|t| hash_expr(t, keys, h)),
-                Args::Range(min, max) => {
-                    format!("{min:?}{max:?}").hash(h);
-                }
+                Args::Range(min, max) => (min, max).hash(h),
             }
         }
     }
@@ -974,7 +877,13 @@ fn eval(expr: &Expr, deps: &HashMap<String, Term>) -> Result<Term, LineError> {
                         .collect::<Result<Vec<_>, _>>()?,
                     (Bound::Unbounded, Bound::Unbounded),
                 ),
-                Args::Range(min, max) => (vec![], (*min, *max)),
+                Args::Range(min, max) => (
+                    vec![],
+                    (
+                        Bound::Included(*min),
+                        max.map_or(Bound::Unbounded, Bound::Included),
+                    ),
+                ),
             };
             apply(operation, &receiver, &terms, range).map_err(fail)
         }
@@ -1149,21 +1058,21 @@ fn status(notebook: &mut Notebook) -> Vec<LineStatus> {
 mod tests {
     use super::*;
 
-    const EMAIL: &str = r#"email = r"[a-z0-9._]+@[a-z]+\.(com|org|io)"
-gmail = r"[a-z0-9.]+@gmail\.com"
-others = email.difference(&gmail)
-tiny = ".{0,10}"
-short = others.intersection([&tiny])"#;
+    const EMAIL: &str = r#"email = /[a-z0-9._]+@[a-z]+\.(com|org|io)/
+gmail = /[a-z0-9.]+@gmail\.com/
+others = email.difference(gmail)
+tiny = /.{0,10}/
+short = others.intersection(tiny)"#;
 
-    const VOUCHER: &str = r#"code = "[A-Z0-9]{6}"
-digit = ".*[0-9].*"
-letter = ".*[A-Z].*"
-lookalike = ".*[01IO].*"
-voucher = code.intersection([&digit, &letter]).difference(&lookalike)"#;
+    const VOUCHER: &str = r#"code = /[A-Z0-9]{6}/
+digit = /.*[0-9].*/
+letter = /.*[A-Z].*/
+lookalike = /.*[01IO].*/
+voucher = code.intersection(digit, letter).difference(lookalike)"#;
 
-    const REFACTOR: &str = r#"before = r"(0|[1-9][0-9]*)(\.[0-9]+)?"
-after = r"(0|[1-9]\d*)(\.\d+)?"
-diff = before.symmetric_difference([&after])"#;
+    const REFACTOR: &str = r#"before = /(0|[1-9][0-9]*)(\.[0-9]+)?/
+after = /(0|[1-9]\d*)(\.\d+)?/
+diff = before.symmetric_difference(after)"#;
 
     fn ask(source: &str, target: Option<&str>, analysis: Value) -> Value {
         let request = json!({ "source": source, "target": target, "analysis": analysis });
@@ -1196,28 +1105,35 @@ diff = before.symmetric_difference([&after])"#;
     }
 
     #[test]
-    fn rust_syntax_is_accepted() {
-        let source = "let a: Term = r\"x+\".parse()?;\n\n// a comment\nlet b = a.union([&Term::from_pattern(\"y\")?])?; // trailing\nc = b.repeat(2..=3)\nd = c.repeat(..4).complement()";
+    fn syntax() {
+        let source = "a = /x+/\n\n// a comment\nb = a.union(/y/, a) // trailing\nc = b.repeat(2, 3)\nd = c.repeat(2, _).complement()\ne = (a).repeat(4)";
         let lines = lines(source);
-        assert_eq!(4, lines.len());
+        assert_eq!(5, lines.len());
         assert!(lines.iter().all(|l| l["error"].is_null()), "{lines:?}");
         assert_eq!(4, lines[1]["line"]);
         assert_eq!(
-            "let b = a.union([&Term::from_pattern(\"y\")?])?;",
+            "let b = a.union([&Term::from_pattern(\"y\")?, &a])?;",
             lines[1]["rust"]
         );
         assert_eq!("let c = b.repeat(2..=3)?;", lines[2]["rust"]);
-        assert_eq!("let d = c.repeat(..4)?.complement()?;", lines[3]["rust"]);
+        assert_eq!("let d = c.repeat(2..)?.complement()?;", lines[3]["rust"]);
+        assert_eq!("let e = a.repeat(4..=4)?;", lines[4]["rust"]);
+        // x+ four times: at least four characters.
+        assert_eq!(json!([4, null]), lines[4]["length"]);
     }
 
     #[test]
-    fn literals_round_trip() {
+    fn patterns_between_slashes() {
+        // `\/` is a slash; every other escape is the pattern's.
+        let lines = lines("a = /\\/api\\/v[12]\\/.*\\d/\nb = /a\\\\/");
+        assert_eq!(
+            "let a: Term = r\"/api/v[12]/.*\\d\".parse()?;",
+            lines[0]["rust"]
+        );
+        assert_eq!("let b: Term = r\"a\\\\\".parse()?;", lines[1]["rust"]);
         assert_eq!("\"[a-z]+\"", literal("[a-z]+"));
-        assert_eq!("r\"\\d+\"", literal("\\d+"));
         assert_eq!("r#\"a\"b\"#", literal("a\"b"));
         assert_eq!("\"a\\nb\"", literal("a\nb"));
-        let lines = lines("a = \"\\u{41}\\\\d\"");
-        assert_eq!("let a: Term = r\"A\\d\".parse()?;", lines[0]["rust"]);
     }
 
     fn error(source: &str, line: usize) -> (String, usize, usize) {
@@ -1234,45 +1150,59 @@ diff = before.symmetric_difference([&after])"#;
     #[test]
     fn errors_point_at_their_cause() {
         assert_eq!(
-            ("`b` is not defined above.".into(), 14, 15),
-            error("a = \"x\"\nc = a.union([&b])", 1)
+            ("`b` is not defined above.".into(), 12, 13),
+            error("a = /x/\nc = a.union(b)", 1)
         );
-        let (message, from, _) = error("a = \"\\d\"", 0);
-        assert!(
-            message.starts_with("`\\d` is not a Rust string escape"),
-            "{message}"
-        );
-        assert_eq!(5, from);
         assert_eq!(
-            ("`union` takes a list: union([&b]).".into(), 12, 13),
-            error("a = \"x\"\nb = a.union(&a)", 1)
+            ("This pattern is never closed: end it with /.".into(), 4, 8),
+            error("a = /x+y", 0)
+        );
+        assert_eq!(
+            ("Write a pattern between slashes: /…/.".into(), 4, 5),
+            error("a = \"x\"", 0)
+        );
+        assert_eq!(
+            ("No `&` here: write `a.union(b)`.".into(), 12, 13),
+            error("a = /x/\nb = a.union(&a)", 1)
+        );
+        assert_eq!(
+            (
+                "`difference` takes one term, not 2 terms: difference(b).".into(),
+                17,
+                21
+            ),
+            error("a = /x/\nb = a.difference(a, a)", 1)
         );
         assert_eq!(
             ("A term has no operation `unite`.".into(), 6, 11),
-            error("a = \"x\"\nb = a.unite([&a])", 1)
+            error("a = /x/\nb = a.unite(a)", 1)
+        );
+        assert_eq!(
+            ("No `let` here: write `name = …`.".into(), 0, 3),
+            error("let a = /x/", 0)
         );
         assert_eq!(
             ("`a` is already defined on line 1.".into(), 0, 1),
-            error("a = \"x\"\na = \"y\"", 1)
+            error("a = /x/\na = /y/", 1)
         );
         // A line that reads a broken line says so, and the rest still runs.
-        let lines = lines("a = \"(\"\nb = a.complement()\nc = \"z\"");
+        let lines = lines("a = /(/\nb = a.complement()\nc = /z/");
         assert!(!lines[0]["error"].is_null());
         assert_eq!("`a` has an error.", lines[1]["error"]["message"]);
         assert!(lines[2]["error"].is_null());
         // Offsets count UTF-16 units, as the editor does.
         assert_eq!(
-            ("`b` is not defined above.".into(), 16, 17),
-            error("c = \"é\".union([&b])", 0)
+            ("`b` is not defined above.".into(), 14, 15),
+            error("c = /é/.union(b)", 0)
         );
     }
 
     #[test]
     fn keys_follow_dependencies() {
         let key = |source: &str, i: usize| lines(source)[i]["key"].as_str().unwrap().to_string();
-        let base = "a = \"x\"\nb = \"y\"\nc = a.union([&b])";
-        let unrelated = "a = \"x\"\nb = \"y\"\nz = \"q\"\nc = a.union([&b])";
-        let changed = "a = \"x+\"\nb = \"y\"\nc = a.union([&b])";
+        let base = "a = /x/\nb = /y/\nc = a.union(b)";
+        let unrelated = "a = /x/\nb = /y/\nz = /q/\nc = a.union(b)";
+        let changed = "a = /x+/\nb = /y/\nc = a.union(b)";
         assert_eq!(key(base, 2), key(unrelated, 3));
         assert_ne!(key(base, 2), key(changed, 2));
         assert_eq!(key(base, 1), key(changed, 1));

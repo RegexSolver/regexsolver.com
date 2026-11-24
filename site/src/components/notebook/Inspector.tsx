@@ -14,8 +14,9 @@ import {
   type Conversion,
   type Facts,
   type LineStatus,
+  type Pane,
+  PANES,
   type Tab,
-  TABS,
   analysisKey,
   analyze,
   isRunning,
@@ -40,20 +41,27 @@ export type StringsOptions = {
 /* How many strings Strings lists at a time. */
 export const STRINGS_LIMIT = 12;
 
-const TAB_LABELS: Record<Tab, string> = {
+export const PANE_LABELS: Record<Pane, string> = {
   facts: "Facts",
   strings: "Strings",
   match: "Match",
   compare: "Compare",
   convert: "Convert",
+  rust: "Rust",
 };
 
 type InspectorProps = {
   source: string;
   lines: LineStatus[];
   line: LineStatus;
+  /* The pane shown; `tab` is the last tab that looks at the line, which the
+     Rust pane prints. */
+  pane: Pane;
+  onPane: (pane: Pane) => void;
   tab: Tab;
-  onTab: (tab: Tab) => void;
+  /* The Rust pane's content. */
+  rust: React.ReactNode;
+  className?: string;
   other: string | null;
   onOther: (name: string) => void;
   format: string;
@@ -68,12 +76,12 @@ type InspectorProps = {
 /* The selected line, looked at one way at a time. Each tab computes its
    answer the first time it is shown for the line, then keeps it. */
 export const Inspector = (props: InspectorProps) => {
-  const { line, tab, onTab } = props;
+  const { line, pane, onPane, rust, className = "" } = props;
   const name = line.name ?? `line ${line.line}`;
   const input = line.deps.length === 0 && /^let \w+: Term = /.test(line.rust ?? "");
   return (
-    <section aria-label="Inspector" className="border border-rule rounded-(--radius) min-w-0">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-3">
+    <section aria-label="Inspector" className={`flex flex-col min-w-0 min-h-0 ${className}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-5 py-3">
         <span className={`font-mono text-sm font-bold ${input ? "text-set-a" : "text-overlap"}`}>
           {name}
         </span>
@@ -87,39 +95,45 @@ export const Inspector = (props: InspectorProps) => {
                 : "TERM"}
         </span>
       </div>
-      <div role="tablist" aria-label="Inspect the line" className="flex border-y border-rule overflow-x-auto">
-        {TABS.map((t) => (
+      <div role="tablist" aria-label="Inspect the line" className="flex border-y border-rule overflow-x-auto shrink-0 [scrollbar-width:none]">
+        {PANES.map((p) => (
           <button
-            key={t}
+            key={p}
             type="button"
             role="tab"
-            aria-selected={t === tab}
-            onClick={() => onTab(t)}
-            className={`px-4 py-2.5 font-mono text-[0.8125rem] border-r border-rule transition-colors cursor-pointer whitespace-nowrap ${
-              t === tab
+            aria-selected={p === pane}
+            onClick={() => onPane(p)}
+            className={`px-3 xl:px-4 py-2.5 font-mono text-[0.8125rem] border-r border-rule transition-colors cursor-pointer whitespace-nowrap ${
+              p === "rust" ? "ml-auto border-l " : ""
+            }${
+              p === pane
                 ? "text-set-a bg-(--set-a-05) font-medium"
                 : "text-muted-foreground hover:text-foreground"
             }`}
           >
-            {TAB_LABELS[t]}
+            {PANE_LABELS[p]}
           </button>
         ))}
       </div>
-      {line.error || !line.key ? (
+      <div className="flex-1 min-h-0 overflow-auto">
+      {pane === "rust" ? (
+        rust
+      ) : line.error || !line.key ? (
         <Readout label="ERROR" error>
           {line.error?.message ?? "This line has an error."}
         </Readout>
-      ) : tab === "facts" ? (
+      ) : pane === "facts" ? (
         <FactsTab lineKey={line.key} {...props} />
-      ) : tab === "strings" ? (
+      ) : pane === "strings" ? (
         <StringsTab lineKey={line.key} {...props} />
-      ) : tab === "match" ? (
+      ) : pane === "match" ? (
         <MatchTab lineKey={line.key} {...props} />
-      ) : tab === "compare" ? (
+      ) : pane === "compare" ? (
         <CompareTab lineKey={line.key} {...props} />
       ) : (
         <ConvertTab lineKey={line.key} {...props} />
       )}
+      </div>
     </section>
   );
 };

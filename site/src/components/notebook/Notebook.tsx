@@ -4,10 +4,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import posthog, { analyticsEnabled } from "../../lib/posthog";
 import { type Operation, errorKind, operations, preloadEngine } from "../../lib/engine";
-import { DEFAULT_EXAMPLE, EXAMPLES, type Example } from "../../lib/examples";
+import { INITIAL } from "../../lib/examples";
 import {
   type Facts,
   type LineStatus,
+  type Pane,
+  PANES,
   type Tab,
   TABS,
   analysisKey,
@@ -24,10 +26,10 @@ import { REGEXSOLVER_VERSION } from "../../lib/engineVersion";
 import { docsAt } from "../../lib/docs";
 import { CustomCodeTabs } from "../CustomCodeTabs";
 import { Link } from "../ui/Link";
-import { capLabel } from "../ui/form";
 import type { Chip } from "./Editor";
 import {
   Inspector,
+  PANE_LABELS,
   STRINGS_LIMIT,
   type StringsOptions,
   lengthText,
@@ -36,7 +38,7 @@ import {
 /* CodeMirror is only needed here, and only in the browser. */
 const Editor = dynamic(() => import("./Editor"), {
   ssr: false,
-  loading: () => <div className="min-h-[7rem]" />,
+  loading: () => <div className="h-full min-h-[16rem]" />,
 });
 
 const DEFAULT_FORMAT = "kleene2-5m-b16-t128";
@@ -47,22 +49,25 @@ const shortCount = (facts: Facts) => {
   return c.kind === "integer" ? c.value.toLocaleString("en-US") : c.kind === "infinite" ? "∞" : "> 4.29 B";
 };
 
-/* The notebook demo: lines of terms, the selected line's inspector, and the
-   whole as a Rust program. The address bar carries the notebook (?nb=…), so a
-   notebook is shared by its link; links to the former one-operation demo
-   (?op=…&a=…) open as a notebook. */
+/* The notebook demo, a workspace that fills the window below the bar: the
+   editor on the left, the selected line's inspector on the right (its
+   last pane, the whole notebook as a Rust program). Stacked on a phone. The
+   address bar carries the notebook (?nb=…), so a notebook is shared by its
+   link; links to the former one-operation demo (?op=…&a=…) open as a
+   notebook. */
 export const Notebook = () => {
-  const [source, setSource] = useState(DEFAULT_EXAMPLE.source);
-  const [selected, setSelected] = useState(DEFAULT_EXAMPLE.line);
+  const [source, setSource] = useState(INITIAL.source);
+  const [selected, setSelected] = useState(INITIAL.line);
   const [tab, setTab] = useState<Tab>("facts");
-  const [other, setOther] = useState<string | null>(DEFAULT_EXAMPLE.other);
+  const [pane, setPane] = useState<Pane>("facts");
+  const [other, setOther] = useState<string | null>(INITIAL.other);
   const [format, setFormat] = useState(DEFAULT_FORMAT);
-  const [inputs, setInputs] = useState(DEFAULT_EXAMPLE.inputs);
+  const [inputs, setInputs] = useState(INITIAL.inputs);
   const [strings, setStrings] = useState<StringsOptions>(DEFAULT_STRINGS);
-  const [example, setExample] = useState<string | null>(DEFAULT_EXAMPLE.id);
   const [ops, setOps] = useState<Operation[]>([]);
+  // The line the visitor's cursor is on, if they moved it.
+  const [cursorLine, setCursorLine] = useState<number | null>(null);
   const [opened, setOpened] = useState(false);
-  const [rustOpen, setRustOpen] = useState(false);
   const { lines, error: statusError } = useStatus(source);
   const answered = useAnswers();
 
@@ -79,8 +84,7 @@ export const Notebook = () => {
           setSource(text);
           setSelected(params.get("line") ?? "");
           setOther(params.get("other"));
-          setExample(EXAMPLES.find((e) => e.source === text)?.id ?? null);
-          setInputs(EXAMPLES.find((e) => e.source === text)?.inputs ?? "");
+          setInputs(text === INITIAL.source ? INITIAL.inputs : "");
         } catch {
           // A damaged link: the default notebook.
         }
@@ -90,14 +94,15 @@ export const Notebook = () => {
           setSource(legacy.source);
           setSelected(legacy.line);
           setOther(legacy.other ?? null);
-          setExample(null);
           setInputs("");
           setTab(legacy.tab);
+          setPane(legacy.tab);
           if (legacy.format) setFormat(legacy.format);
         }
       }
-      const t = params.get("tab") as Tab | null;
-      if (t && TABS.includes(t)) setTab(t);
+      const p = params.get("tab") as Pane | null;
+      if (p && PANES.includes(p)) setPane(p);
+      if (p && (TABS as readonly string[]).includes(p)) setTab(p as Tab);
       const f = params.get("format");
       if (f) setFormat(f);
       setOpened(true);
@@ -113,7 +118,7 @@ export const Notebook = () => {
       const params = new URLSearchParams();
       params.set("nb", await encodeSource(source));
       if (selected) params.set("line", selected);
-      params.set("tab", tab);
+      params.set("tab", pane);
       if (tab === "compare" && other) params.set("other", other);
       if (tab === "convert") params.set("format", format);
       if (!cancelled)
@@ -123,7 +128,15 @@ export const Notebook = () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [opened, source, selected, tab, other, format]);
+  }, [opened, source, selected, pane, tab, other, format]);
+
+  // The cursor's line is the selected one, once the engine has named it: a
+  // line being typed is selected when its status arrives.
+  useEffect(() => {
+    const at = lines.find((l) => l.line === cursorLine && l.name);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (at?.name) setSelected(at.name);
+  }, [lines, cursorLine]);
 
   const named = lines.filter((l) => l.name);
   const line: LineStatus | undefined = named.find((l) => l.name === selected) ?? named[0];
@@ -167,19 +180,10 @@ export const Notebook = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines, answered]);
 
-  const openExample = (e: Example) => {
-    setSource(e.source);
-    setSelected(e.line);
-    setOther(e.other);
-    setInputs(e.inputs);
-    setStrings(DEFAULT_STRINGS);
-    setExample(e.id);
-    if (analyticsEnabled) posthog.capture("notebook_example_opened", { example: e.id });
-  };
-
-  const chooseTab = (t: Tab) => {
-    setTab(t);
-    if (analyticsEnabled) posthog.capture("notebook_tab_opened", { tab: t });
+  const choosePane = (p: Pane) => {
+    setPane(p);
+    if (p !== "rust") setTab(p);
+    if (analyticsEnabled) posthog.capture("notebook_tab_opened", { tab: p });
   };
 
   const view = line?.name
@@ -199,119 +203,78 @@ export const Notebook = () => {
     : null;
   const code = view ? generateNotebookSnippet(lines, view) : "";
 
-  return (
-    <div className="space-y-6 min-w-0">
-      <div className="space-y-2.5">
-        <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5">
-          <span className={capLabel}>START FROM</span>
-          {EXAMPLES.map((e) => (
-            <button
-              key={e.id}
-              type="button"
-              onClick={() => openExample(e)}
-              className={`text-[0.9375rem] font-medium underline underline-offset-[6px] decoration-2 cursor-pointer transition-colors ${
-                e.id === example
-                  ? "text-foreground decoration-set-a"
-                  : "text-muted-foreground decoration-transparent hover:text-foreground"
-              }`}
-            >
-              {e.title}
-            </button>
-          ))}
-        </div>
-        {example && (
-          <p className="text-sm text-muted-foreground">
-            {EXAMPLES.find((e) => e.id === example)?.question}
-          </p>
-        )}
-      </div>
-
-      <section aria-label="Notebook" className="border border-rule rounded-(--radius) min-w-0">
-        <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 px-4 py-3 border-b border-rule">
-          <span className={capLabel}>NOTEBOOK</span>
-          <span className="font-mono text-[0.6875rem] font-medium tracking-[0.08em] text-muted-foreground">
-            TERMS RUN AS YOU TYPE · ANALYSES WHEN YOU OPEN THEM
-          </span>
-        </div>
-        <Editor
-          value={source}
-          onChange={(text) => {
-            setSource(text);
-            if (example && text !== EXAMPLES.find((e) => e.id === example)?.source) setExample(null);
-          }}
-          onLine={(n) => {
-            const at = lines.find((l) => l.line === n && l.name);
-            if (at?.name) setSelected(at.name);
-          }}
-          lines={lines}
-          chips={chips}
-          selected={line?.line ?? null}
-          operations={ops}
-        />
-        <p className="px-4 pb-3 text-[0.8125rem] text-muted-foreground">
-          {statusError ? (
-            <span className="text-set-b">{statusError}</span>
-          ) : (
-            <>
-              One term per line: a pattern, or an operation on the lines above. Type a dot after a
-              name for its operations.
-            </>
-          )}
-        </p>
-      </section>
-
-      {line && (
-        <Inspector
-          source={source}
-          lines={lines}
-          line={line}
-          tab={tab}
-          onTab={chooseTab}
-          other={other}
-          onOther={setOther}
-          format={format}
-          onFormat={setFormat}
-          inputs={inputs}
-          onInputs={setInputs}
-          strings={strings}
-          onStrings={setStrings}
-          onAddLine={(text) => {
-            setSource((s) => `${s.replace(/\n*$/, "")}\n${text}`);
-            setSelected(text.split(" ")[0]);
-          }}
-        />
-      )}
-
-      <div className="relative">
-        <button
-          type="button"
-          onClick={() => setRustOpen((o) => !o)}
-          aria-expanded={rustOpen}
-          className={`${capLabel} cursor-pointer hover:text-foreground transition-colors`}
-        >
-          <span className={`inline-block transition-transform ${rustOpen ? "rotate-90" : ""}`}>›</span>{" "}
-          THE SAME NOTEBOOK IN RUST
-        </button>
+  const rust = view && (
+    <div className="flex flex-col gap-3 p-4">
+      <p className="text-[0.8125rem] text-muted-foreground">
+        The notebook as a program, printing what {PANE_LABELS[tab]} shows for{" "}
+        <span className="font-mono">{view.target}</span>. Every answer here comes from this crate,
+        compiled to WebAssembly:{" "}
         <Link
           to={docsAt(REGEXSOLVER_VERSION)}
           title="The regexsolver version this demo runs"
-          className={`${capLabel} absolute top-0 right-0 hover:text-foreground transition-colors`}
+          className="font-mono text-foreground hover:text-set-a transition-colors"
         >
-          REGEXSOLVER {REGEXSOLVER_VERSION}
+          regexsolver {REGEXSOLVER_VERSION}
         </Link>
-        {rustOpen && view && (
-          <div className="mt-3 space-y-2">
-            <CustomCodeTabs
-              tabs={notebookTabs(code, REGEXSOLVER_VERSION, usesModel(view))}
-              onTabChange={(file) => {
-                if (analyticsEnabled) posthog.capture("notebook_rust_file", { file });
-              }}
+        .
+      </p>
+      <CustomCodeTabs
+        tabs={notebookTabs(code, REGEXSOLVER_VERSION, usesModel(view))}
+        onTabChange={(file) => {
+          if (analyticsEnabled) posthog.capture("notebook_rust_file", { file });
+        }}
+      />
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col min-w-0 border-y border-rule lg:h-[calc(100dvh-4rem)]">
+      <h1 className="sr-only">Regex notebook</h1>
+
+      <div className="flex-1 min-h-0 grid lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+        <section aria-label="Notebook" className="flex flex-col min-w-0 min-h-0">
+          <div className="flex-1 min-h-0">
+            <Editor
+              value={source}
+              onChange={setSource}
+              onLine={setCursorLine}
+              lines={lines}
+              chips={chips}
+              selected={line?.line ?? null}
+              operations={ops}
             />
-            <p className="text-[0.8125rem] text-muted-foreground">
-              Follows the selected line and tab. Every answer above comes from this crate, compiled
-              to WebAssembly.
-            </p>
           </div>
+          {statusError && (
+            <p className="shrink-0 px-5 py-2.5 border-t border-rule font-mono text-[0.8125rem] text-set-b">
+              {statusError}
+            </p>
+          )}
+        </section>
+
+        {line && (
+          <Inspector
+            className="border-t border-rule lg:border-t-0 lg:border-l"
+            source={source}
+            lines={lines}
+            line={line}
+            pane={pane}
+            onPane={choosePane}
+            tab={tab}
+            rust={rust}
+            other={other}
+            onOther={setOther}
+            format={format}
+            onFormat={setFormat}
+            inputs={inputs}
+            onInputs={setInputs}
+            strings={strings}
+            onStrings={setStrings}
+            onAddLine={(text) => {
+              setCursorLine(null);
+              setSource((s) => `${s.replace(/\n*$/, "")}\n${text}`);
+              setSelected(text.split(" ")[0]);
+            }}
+          />
         )}
       </div>
     </div>

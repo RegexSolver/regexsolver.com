@@ -43,25 +43,25 @@ export type Chip = { text: string; tone: "mute" | "computed" | "error" };
 /* ---- Highlighting: the site's Prism colours (index.css), with the parts of
    a pattern told apart inside its string. ---- */
 
-type TokenState = { string: null | { raw: number | null } };
+type TokenState = { pattern: boolean };
 
+/* A pattern sits between slashes (`\/` is a slash), `//` starts a comment:
+   the same reading as the engine's lexer (wasm/src/notebook.rs). */
 const language = StreamLanguage.define<TokenState>({
   name: "regexsolver-notebook",
-  startState: () => ({ string: null }),
+  startState: () => ({ pattern: false }),
   token(stream, state) {
-    const str = state.string;
-    if (str) {
-      const close = str.raw === null ? '"' : `"${"#".repeat(str.raw)}`;
-      if (stream.match(close)) {
-        state.string = null;
+    if (state.pattern) {
+      if (stream.eat("/")) {
+        state.pattern = false;
         return "string";
       }
       if (stream.match(/^\\(u\{[0-9a-fA-F]*\}?|.)/)) return "escape";
-      if (stream.match(/^\[(\\.|[^\]"])*\]?/)) return "regexp";
+      if (stream.match(/^\[(\\.|[^\]/])*\]?/)) return "regexp";
       if (stream.match(/^([*+?]|\{\d*(,\d*)?\}?)/)) return "operator";
       if (stream.match(/^[()|]/)) return "bracket";
       if (stream.eat(".")) return "regexp";
-      if (!stream.match(/^[^\\[\]{}*+?()|."]+/)) stream.next();
+      if (!stream.match(/^[^\\[\]{}*+?()|./]+/)) stream.next();
       return "string";
     }
     if (stream.eatSpace()) return null;
@@ -69,28 +69,18 @@ const language = StreamLanguage.define<TokenState>({
       stream.skipToEnd();
       return "comment";
     }
-    const raw = stream.match(/^r(#*)"/) as RegExpMatchArray | null;
-    if (raw) {
-      state.string = { raw: raw[1].length };
+    if (stream.eat("/")) {
+      state.pattern = true;
       return "string";
     }
-    if (stream.eat('"')) {
-      state.string = { raw: null };
-      return "string";
-    }
-    if (stream.match(/^let\b/)) return "keyword";
     if (stream.match(/^[A-Za-z_]\w*/)) {
-      const word = stream.current();
-      const before = stream.string[stream.start - 1];
-      if (before === ".") return "propertyName";
-      if (word === "Term") return "typeName";
-      return "variableName";
+      return stream.string[stream.start - 1] === "." ? "propertyName" : "variableName";
     }
     if (stream.match(/^\d+/)) return "number";
     stream.next();
     return "punctuation";
   },
-  copyState: (state) => ({ string: state.string && { ...state.string } }),
+  copyState: (state) => ({ ...state }),
 });
 
 const highlight = HighlightStyle.define([
@@ -141,7 +131,7 @@ function decorate(state: EditorState, { lines, chips, selected }: Decorated): De
     const line = state.doc.line(status.line);
     if (status.line === selected) builder.add(line.from, line.from, selectedLine);
     const ranges: { from: number; to: number; deco: Decoration }[] = [];
-    const name = status.name && line.text.match(/^\s*(?:let\s+)?([A-Za-z_]\w*)/);
+    const name = status.name && line.text.match(/^\s*([A-Za-z_]\w*)/);
     if (name && status.name === name[1]) {
       const from = line.from + name[0].length - name[1].length;
       const input = status.deps.length === 0 && /^let \w+: Term = /.test(status.rust ?? "");
@@ -183,10 +173,7 @@ const decorations = StateField.define<{ data: Decorated; set: DecorationSet }>({
 
 /* What picking an operation inserts, and where the cursor lands. */
 function insertion(op: Operation): { text: string; cursor: number } {
-  if (op.args === "()") return { text: `${op.name}()`, cursor: op.name.length + 2 };
-  if (op.args.startsWith("([")) return { text: `${op.name}([&])`, cursor: op.name.length + 3 };
-  if (op.args.startsWith("(&")) return { text: `${op.name}(&)`, cursor: op.name.length + 2 };
-  return { text: `${op.name}()`, cursor: op.name.length + 1 };
+  return { text: `${op.name}()`, cursor: op.name.length + (op.args === "()" ? 2 : 1) };
 }
 
 function completions(getOperations: () => Operation[], getNames: () => Set<string>) {
@@ -227,18 +214,24 @@ function completions(getOperations: () => Operation[], getNames: () => Set<strin
 /* ---- The look: the site's tokens, so it follows the theme. ---- */
 
 const theme = EditorView.theme({
-  "&": { fontSize: "0.875rem", backgroundColor: "transparent", color: "var(--ink)" },
+  "&": {
+    height: "100%",
+    fontSize: "0.9375rem",
+    backgroundColor: "transparent",
+    color: "var(--ink)",
+  },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "var(--font-code)", lineHeight: "1.7" },
-  ".cm-content": { padding: "8px 0", caretColor: "var(--set-a)" },
-  ".cm-line": { padding: "0 16px 0 4px" },
+  ".cm-scroller": { fontFamily: "var(--font-code)", lineHeight: "1.75", overflow: "auto" },
+  ".cm-content": { padding: "12px 0", caretColor: "var(--set-a)" },
+  // A chip that does not fit beside its line wraps under it, inside the line.
+  ".cm-line": { padding: "0 20px 0 6px", display: "flow-root !important" },
   ".cm-gutters": {
     backgroundColor: "transparent",
     border: "none",
     color: "var(--mute)",
     fontSize: "0.75rem",
   },
-  ".cm-lineNumbers .cm-gutterElement": { padding: "0 4px 0 16px", minWidth: "36px" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 20px", minWidth: "40px" },
   ".cm-nb-selected": { backgroundColor: "var(--set-a-05)" },
   ".cm-cursor": { borderLeftColor: "var(--set-a)", borderLeftWidth: "2px" },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
@@ -315,6 +308,7 @@ export default function Editor({
   useEffect(() => {
     const extensions: Extension[] = [
       lineNumbers({ formatNumber: (n) => String(n).padStart(2, "0") }),
+      EditorView.lineWrapping,
       history(),
       closeBrackets(),
       keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...completionKeymap]),
@@ -330,11 +324,13 @@ export default function Editor({
         ],
         icons: false,
       }),
-      placeholder('name = "pattern"   or   name = other.operation(…)'),
+      placeholder("name = /pattern/   or   name = other.operation(…)"),
       EditorView.contentAttributes.of({ "aria-label": "Notebook", spellcheck: "false" }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) latest.current.onChange(update.state.doc.toString());
-        if (update.docChanged || update.selectionSet) {
+        // Only the visitor's own moves: a notebook loaded from elsewhere
+        // keeps the line it opens on.
+        if ((update.docChanged || update.selectionSet) && update.view.hasFocus) {
           const head = update.state.selection.main.head;
           latest.current.onLine(update.state.doc.lineAt(head).number);
         }
@@ -365,5 +361,5 @@ export default function Editor({
     view.current?.dispatch({ effects: setDecorated.of({ lines, chips, selected }) });
   }, [lines, chips, selected]);
 
-  return <div ref={host} className="min-h-[7rem]" />;
+  return <div ref={host} className="h-full min-h-[16rem]" />;
 }

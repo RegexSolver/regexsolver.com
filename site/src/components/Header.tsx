@@ -8,11 +8,13 @@ import { Logo } from "./Logo";
 
 /* The site bar: the wordmark, three links and the theme switch. Short enough
    to need no menu on a phone. */
-export const Header = () => {
+export const Header = ({ wide = false }: { wide?: boolean }) => {
   const { theme, setTheme } = useTheme();
   return (
     <header className="w-full">
-      <div className="max-w-3xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
+      <div
+        className={`${wide ? "" : "max-w-3xl mx-auto "}px-5 h-16 flex items-center justify-between gap-4`}
+      >
         <Link to="/" className="hover:opacity-80 transition-opacity shrink-0">
           <Logo className="h-5 w-auto" />
         </Link>

@@ -46,6 +46,10 @@ export type Conversion = { type: "regex" | "dot"; value: string };
 export const TABS = ["facts", "strings", "match", "compare", "convert"] as const;
 export type Tab = (typeof TABS)[number];
 
+/* The inspector's panes: the tabs that look at the line, then its Rust. */
+export const PANES = [...TABS, "rust"] as const;
+export type Pane = (typeof PANES)[number];
+
 /* Time between the last keystroke and running the notebook. */
 const STATUS_DELAY_MS = 200;
 
@@ -169,21 +173,9 @@ export async function decodeSource(encoded: string): Promise<string> {
   return new Response(stream).text();
 }
 
-/* `pattern` as a notebook string: raw when it has backslashes or quotes, the
-   way the engine writes Rust (`literal` in wasm/src/notebook.rs). */
-export function patternLiteral(pattern: string): string {
-  const control = /[\u0000-\u001f\u007f]/;
-  if (control.test(pattern) || pattern.includes('"#')) {
-    const escaped = pattern
-      .replace(/\\/g, "\\\\")
-      .replace(/"/g, '\\"')
-      .replace(/[\u0000-\u001f\u007f]/g, (c) => `\\u{${c.charCodeAt(0).toString(16)}}`);
-    return `"${escaped}"`;
-  }
-  if (!/[\\"]/.test(pattern)) return `"${pattern}"`;
-  if (!pattern.includes('"')) return `r"${pattern}"`;
-  return `r#"${pattern}"#`;
-}
+/* `pattern` as a notebook pattern: between slashes, each slash written `\/`
+   (`lex_pattern` in wasm/src/notebook.rs reads it back). */
+export const patternLiteral = (pattern: string) => `/${pattern.replace(/\//g, "\\/")}/`;
 
 export type Opening = {
   source: string;
@@ -207,9 +199,9 @@ export function fromLegacy(params: URLSearchParams): Opening | null {
   const two = (rest: string) =>
     [...lines, `b = ${patternLiteral(b)}`, rest].filter(Boolean).join("\n");
   if (MANY.has(op))
-    return { source: two(`result = a.${op}([&b])`), line: "result", tab: "convert", format };
+    return { source: two(`result = a.${op}(b)`), line: "result", tab: "convert", format };
   if (op === "difference")
-    return { source: two("result = a.difference(&b)"), line: "result", tab: "convert", format };
+    return { source: two("result = a.difference(b)"), line: "result", tab: "convert", format };
   if (op === "equivalent" || op === "subset")
     return { source: two(""), line: "a", other: "b", tab: "compare" };
   if (op === "complement")
@@ -222,7 +214,7 @@ export function fromLegacy(params: URLSearchParams): Opening | null {
   if (op === "repeat") {
     const min = parseInt(params.get("min") ?? "", 10) || 0;
     const max = parseInt(params.get("max") ?? "", 10);
-    const range = Number.isFinite(max) ? `${min}..=${max}` : `${min}..`;
+    const range = Number.isFinite(max) ? `${min}, ${max}` : `${min}, _`;
     return {
       source: [...lines, `result = a.repeat(${range})`].join("\n"),
       line: "result",
