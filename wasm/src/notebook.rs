@@ -26,6 +26,10 @@ use wasm_bindgen::prelude::*;
 
 use crate::{Failure, convert, describe, generation_options, profile};
 
+/// How many strings Compare gives of each part: in the target only, in both,
+/// in the other only.
+const COMPARE_EXAMPLES: usize = 5;
+
 /// How many line terms the cache keeps, oldest dropped first.
 const CACHE_SIZE: usize = 64;
 
@@ -880,6 +884,17 @@ impl Notebook {
     }
 }
 
+/// The characters of `class`, one character class (`[a-z0-9]`, `\\d`, `.`),
+/// the way the crate's documentation builds a charset.
+fn character_class(class: &str) -> Result<regexsolver::CharRange, Failure> {
+    match regexsolver::regex::RegularExpression::new(class)? {
+        regexsolver::regex::RegularExpression::Character(charset) => Ok(charset),
+        _ => Err(Failure(format!(
+            "The characters must be one character class, like [a-z0-9], not `{class}`."
+        ))),
+    }
+}
+
 /// The name a line without one gets: `_3` for line 3. Other lines can read it
 /// by that name, and the Rust program declares it so.
 fn unnamed(number: usize) -> String {
@@ -978,6 +993,13 @@ enum Analysis {
         path_order: Option<String>,
         #[serde(rename = "characterOrder")]
         character_order: Option<String>,
+        #[serde(rename = "minLength")]
+        min_length: Option<usize>,
+        #[serde(rename = "maxLength")]
+        max_length: Option<usize>,
+        /// One character class, `[a-z0-9]`: the characters the strings may
+        /// use.
+        charset: Option<String>,
     },
     Match {
         inputs: Vec<String>,
@@ -1055,14 +1077,29 @@ fn answer(request: Request) -> Result<Value, Failure> {
                 json!({
                     "cardinality": cardinality,
                     "length": minimal.length(),
-                    "states": minimal.to_automaton()?.number_of_states(),
                     "finite": minimal.is_finite()?,
                     "empty": minimal.is_empty()?,
                     "total": minimal.is_total()?,
                 })
             }
-            Analysis::Strings { limit, offset, path_order, character_order } => {
-                let options = generation_options(path_order.as_deref(), character_order.as_deref());
+            Analysis::Strings {
+                limit,
+                offset,
+                path_order,
+                character_order,
+                min_length,
+                max_length,
+                charset,
+            } => {
+                let mut options =
+                    generation_options(path_order.as_deref(), character_order.as_deref())
+                        .with_min_length(min_length.unwrap_or(0));
+                if let Some(max) = max_length {
+                    options = options.with_max_length(max);
+                }
+                if let Some(charset) = charset.filter(|c| !c.trim().is_empty()) {
+                    options = options.with_charset(character_class(&charset)?);
+                }
                 json!({
                     "strings": term.minimize()?.generate_strings(
                         limit.unwrap_or(12),
@@ -1077,16 +1114,18 @@ fn answer(request: Request) -> Result<Value, Failure> {
             }
             Analysis::Compare { .. } => {
                 let other = other.expect("built above");
-                let examples = |a: &Term, b: &Term| -> Result<Vec<String>, Failure> {
-                    Ok(a.difference(b)?.generate_strings(3, 0, generation_options(None, None))?)
+                let examples = |t: Term| -> Result<Vec<String>, Failure> {
+                    Ok(t.generate_strings(COMPARE_EXAMPLES, 0, generation_options(None, None))?)
                 };
+                let both = term.intersection([&other])?;
                 json!({
                     "equivalent": term.equivalent(&other)?,
                     "subset": term.subset(&other)?,
                     "superset": other.subset(&term)?,
-                    "disjoint": term.intersection([&other])?.is_empty()?,
-                    "onlyTarget": examples(&term, &other)?,
-                    "onlyOther": examples(&other, &term)?,
+                    "disjoint": both.is_empty()?,
+                    "onlyTarget": examples(term.difference(&other)?)?,
+                    "both": examples(both)?,
+                    "onlyOther": examples(other.difference(&term)?)?,
                 })
             }
             Analysis::Convert { format } => {
@@ -1310,12 +1349,40 @@ diff = before.symmetric_difference(after)"#;
             facts["cardinality"]
         );
         assert_eq!(json!([6, 6]), facts["length"]);
-        assert_eq!(16, facts["states"]);
         assert_eq!(true, facts["finite"]);
         let facts = ask(EMAIL, Some("short"), json!({ "kind": "facts" }));
         assert_eq!(json!({ "kind": "bigInteger" }), facts["cardinality"]);
         let facts = ask(EMAIL, Some("email"), json!({ "kind": "facts" }));
         assert_eq!(json!({ "kind": "infinite" }), facts["cardinality"]);
+    }
+
+    #[test]
+    fn strings_within_a_length_and_charset() {
+        let strings = ask(
+            EMAIL,
+            Some("email"),
+            json!({ "kind": "strings", "limit": 3, "minLength": 9, "maxLength": 9, "charset": "[x@.a-z]" }),
+        );
+        let strings: Vec<String> = serde_json::from_value(strings["strings"].clone()).unwrap();
+        assert_eq!(3, strings.len());
+        assert!(
+            strings.iter().all(|s| s.chars().count() == 9
+                && s.chars()
+                    .all(|c| c == '.' || c == '@' || c.is_ascii_lowercase())),
+            "{strings:?}"
+        );
+        let request = json!({
+            "source": EMAIL,
+            "target": "email",
+            "analysis": { "kind": "strings", "charset": "[a-z]+" },
+        });
+        let Err(Failure(message)) = answer(serde_json::from_value(request).unwrap()) else {
+            panic!("a charset that is not a class is an error");
+        };
+        assert!(
+            message.starts_with("The characters must be one character class"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -1350,6 +1417,7 @@ diff = before.symmetric_difference(after)"#;
         assert_eq!(false, c["superset"]);
         assert_eq!(json!([]), c["onlyTarget"]);
         assert_eq!("1٠", c["onlyOther"][0]);
+        assert_eq!(json!(["1", "2", "3", "4", "5"]), c["both"]);
         let c = ask(
             EMAIL,
             Some("others"),

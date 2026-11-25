@@ -2,8 +2,8 @@ import { Header } from "./Header";
 import { Footer } from "./Footer";
 
 /* Every page's frame: the bar, one centred column, the footer. A `wide`
-   page (the demo's workspace) spans the window instead, bar and footer with
-   it, and lays out its own content. */
+   page (the demo's workspace) spans the window instead, the bar with it, lays
+   out its own content and has no footer. */
 export const Page = ({
   children,
   wide = false,
@@ -22,6 +22,6 @@ export const Page = ({
         </div>
       )}
     </main>
-    <Footer wide={wide} />
+    {!wide && <Footer />}
   </div>
 );

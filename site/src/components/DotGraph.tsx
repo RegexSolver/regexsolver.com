@@ -41,8 +41,19 @@ function downloadSvg(svg: SVGSVGElement) {
   URL.revokeObjectURL(url);
 }
 
-/** Renders Graphviz DOT source as an inline SVG automaton diagram. */
-export const DotGraph = ({ dot }: { dot: string }) => {
+/** Renders Graphviz DOT source as an inline SVG automaton diagram. With
+    `onActualSize`, ACTUAL SIZE calls it (the notebook opens a dialog) instead
+    of switching in place; `natural` draws it at its own size, in a frame that
+    does not cap its height (that dialog), with no size switch. */
+export const DotGraph = ({
+  dot,
+  onActualSize,
+  natural = false,
+}: {
+  dot: string;
+  onActualSize?: () => void;
+  natural?: boolean;
+}) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
@@ -50,7 +61,7 @@ export const DotGraph = ({ dot }: { dot: string }) => {
   const [error, setError] = useState<string | null>(null);
   // Fit-to-width keeps small automata readable; wide ones are easier to follow
   // at natural size, scrolled horizontally.
-  const [fit, setFit] = useState(true);
+  const [fit, setFit] = useState(!natural);
 
   useEffect(() => {
     let cancelled = false;
@@ -102,13 +113,15 @@ export const DotGraph = ({ dot }: { dot: string }) => {
           >
             DOWNLOAD SVG
           </button>
-          <button
-            type="button"
-            onClick={() => setFit((f) => !f)}
-            className={`${capLabel} hover:text-foreground transition-colors cursor-pointer`}
-          >
-            {fit ? "ACTUAL SIZE" : "FIT WIDTH"}
-          </button>
+          {!natural && (
+            <button
+              type="button"
+              onClick={() => (onActualSize ? onActualSize() : setFit((f) => !f))}
+              className={`${capLabel} hover:text-foreground transition-colors cursor-pointer`}
+            >
+              {fit ? "ACTUAL SIZE" : "FIT WIDTH"}
+            </button>
+          )}
         </span>
       ) : (
         <span className={`${capLabel} ml-auto`}>
@@ -124,7 +137,9 @@ export const DotGraph = ({ dot }: { dot: string }) => {
         <div
           ref={hostRef}
           data-fit={fit}
-          className="dot-graph is-computed overflow-auto max-h-[28rem] rounded-(--radius) border border-rule bg-background p-4"
+          className={`dot-graph is-computed overflow-auto rounded-(--radius) bg-background p-4 ${
+            natural ? "" : "max-h-[28rem] border border-rule"
+          }`}
         />
       </div>
     </>

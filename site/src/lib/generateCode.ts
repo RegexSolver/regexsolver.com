@@ -219,95 +219,104 @@ export type NotebookLine = { line: number; name: string | null; rust: string | n
 
 /* What the notebook's inspector shows: the program prints the same. */
 export type NotebookView = {
-  tab: "facts" | "strings" | "match" | "compare" | "convert";
   target: string;
+  /** Test's strings. */
+  inputs?: string[];
+  /** Strings' options: how many, the length range and the characters (one
+      character class, empty for any). */
+  strings?: { limit: number; minLength: number; maxLength: number | null; charset: string };
+  /** Compare's other line. */
   other?: string;
   /** Convert's format: "automaton", "state_elimination" or a model name. */
   format?: string;
-  inputs?: string[];
-  limit?: number;
-  offset?: number;
-  pathOrder?: string;
-  characterOrder?: string;
 };
 
 /* Whether the notebook's program loads a model from the Hub, which needs the
    crate's `neural-synthesis-hub` feature. */
 export const usesModel = (view: NotebookView) =>
-  view.tab === "convert" &&
   view.format !== undefined &&
   view.format !== "automaton" &&
   view.format !== "state_elimination";
 
+/* How many strings Compare shows of each part (COMPARE_EXAMPLES in
+   wasm/src/notebook.rs). */
+const COMPARE_EXAMPLES = 5;
+
 /* The notebook as a program: each line's statement (written by the engine),
-   then what the open tab shows about the selected line. */
+   then what the inspector shows about the selected line, part by part. */
 export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookView): string {
   const t = view.target;
-  const imports = ["use regexsolver::Term;"];
-  let body: string[];
-  switch (view.tab) {
-    case "facts":
-      body = [
-        `println!("{:?}", ${t}.cardinality()?);`,
-        `println!("{:?}", ${t}.length());`,
-        `println!("{}", ${t}.is_finite()?);`,
-      ];
-      break;
-    case "strings": {
-      const options = generationOptions(view);
-      imports.push(
-        options.startsWith("GenerationOptions")
-          ? "use regexsolver::fast_automaton::{CharacterOrder, GenerationOptions, PathOrder};"
-          : "use regexsolver::fast_automaton::PathOrder;",
+  const imports = new Set(["use regexsolver::Term;"]);
+  const parts: string[][] = [
+    [`println!("{:?}", ${t}.cardinality()?);`, `println!("{:?}", ${t}.length());`],
+  ];
+  const inputs = (view.inputs ?? []).filter((s) => s.length > 0).slice(0, 6);
+  if (inputs.length)
+    parts.push([
+      "// Test",
+      ...inputs.map((s) => `println!("{}", ${t}.is_match(${JSON.stringify(s)})?);`),
+    ]);
+  if (view.strings) {
+    const { limit, minLength, maxLength, charset } = view.strings;
+    imports.add("use regexsolver::fast_automaton::GenerationOptions;");
+    const part = ["// Strings"];
+    let options = "GenerationOptions::new()";
+    if (minLength > 0) options += `.with_min_length(${minLength})`;
+    if (maxLength !== null) options += `.with_max_length(${maxLength})`;
+    if (charset.trim()) {
+      imports.add("use regexsolver::regex::RegularExpression;");
+      part.push(
+        `let RegularExpression::Character(charset) = RegularExpression::new(${literal(charset)})? else {`,
+        "    unreachable!(\"a character class\");",
+        "};",
       );
-      body = [
-        `for s in ${t}.minimize()?.generate_strings(${view.limit ?? 12}, ${view.offset ?? 0}, ${options})? {`,
-        '    println!("{s}");',
-        "}",
-      ];
-      break;
+      options += ".with_charset(charset)";
     }
-    case "match":
-      body = (view.inputs ?? [])
-        .filter((s) => s.length > 0)
-        .slice(0, 6)
-        .map((s) => `println!("{}", ${t}.is_match(${JSON.stringify(s)})?);`);
-      break;
-    case "compare": {
-      const o = view.other ?? t;
-      imports.push("use regexsolver::fast_automaton::PathOrder;");
-      body = [
-        `println!("{}", ${t}.equivalent(&${o})?);`,
-        `println!("{}", ${t}.subset(&${o})?);`,
-        `let only = ${t}.difference(&${o})?;`,
-        `println!("{:?}", only.generate_strings(3, 0, PathOrder::Sweep)?);`,
-      ];
-      break;
-    }
-    case "convert":
-      if (view.format === "automaton") {
-        body = [`println!("{}", ${t}.minimize()?.to_automaton()?.to_dot());`];
-      } else if (usesModel(view)) {
-        imports.push("use regexsolver::neural_synthesis::{Device, NeuralSynthesizer};");
-        body = [
-          "let synthesizer = NeuralSynthesizer::from_hub(",
-          `    "alexvbrdn/${view.format}",`,
-          "    Device::best_available(),",
-          ")?;",
-          `println!("{}", ${t}.minimize()?.to_pattern_with(&synthesizer)?);`,
-        ];
-      } else {
-        body = [`println!("{}", ${t}.minimize()?.to_pattern()?);`];
-      }
-      break;
+    part.push(
+      `for s in ${t}.minimize()?.generate_strings(${limit}, 0, ${options})? {`,
+      '    println!("{s}");',
+      "}",
+    );
+    parts.push(part);
+  }
+  if (view.other) {
+    const o = view.other;
+    imports.add("use regexsolver::fast_automaton::GenerationOptions;");
+    const examples = (expr: string) =>
+      `println!("{:?}", ${expr}.generate_strings(${COMPARE_EXAMPLES}, 0, GenerationOptions::new())?);`;
+    parts.push([
+      "// Compare",
+      `println!("{}", ${t}.equivalent(&${o})?);`,
+      `println!("{}", ${t}.subset(&${o})?);`,
+      `println!("{}", ${o}.subset(&${t})?);`,
+      examples(`${t}.difference(&${o})?`),
+      examples(`${t}.intersection([&${o}])?`),
+      examples(`${o}.difference(&${t})?`),
+    ]);
+  }
+  if (view.format === "automaton") {
+    parts.push(["// Convert", `println!("{}", ${t}.minimize()?.to_automaton()?.to_dot());`]);
+  } else if (view.format && usesModel(view)) {
+    imports.add("use regexsolver::neural_synthesis::{Device, NeuralSynthesizer};");
+    parts.push([
+      "// Convert",
+      "let synthesizer = NeuralSynthesizer::from_hub(",
+      `    "alexvbrdn/${view.format}",`,
+      "    Device::best_available(),",
+      ")?;",
+      `println!("{}", ${t}.minimize()?.to_pattern_with(&synthesizer)?);`,
+    ]);
+  } else if (view.format) {
+    parts.push(["// Convert", `println!("{}", ${t}.minimize()?.to_pattern()?);`]);
   }
   const declarations = lines.map(
     (l) => l.rust ?? `// Line ${l.line} has an error and is left out.`,
   );
-  return `${imports.join("\n")}
+  const body = parts.flatMap((part) => ["", ...part]);
+  return `${[...imports].join("\n")}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-${[...declarations, "", ...body]
+${[...declarations, ...body]
   .map((line) => (line ? `    ${line}` : ""))
   .join("\n")}
     Ok(())

@@ -1,5 +1,5 @@
 /* The notebook demo's state: what each line is (`status`, run as the visitor
-   types), the analyses of a line (computed when a tab first shows them, then
+   types), the analyses of a line (computed when a section first shows them, then
    kept), and the address bar that carries a notebook.
 
    An analysis is keyed by the line's `key` (wasm/src/notebook.rs), which
@@ -26,7 +26,6 @@ export type Facts = {
     | { kind: "infinite" }
     | { kind: "bigInteger" };
   length: [number | null, number | null];
-  states: number;
   finite: boolean;
   empty: boolean;
   total: boolean;
@@ -38,17 +37,12 @@ export type Comparison = {
   superset: boolean;
   disjoint: boolean;
   onlyTarget: string[];
+  both: string[];
   onlyOther: string[];
 };
 
 export type Conversion = { type: "regex" | "dot"; value: string };
 
-export const TABS = ["facts", "strings", "match", "compare", "convert"] as const;
-export type Tab = (typeof TABS)[number];
-
-/* The inspector's panes: the tabs that look at the line, then its Rust. */
-export const PANES = [...TABS, "rust"] as const;
-export type Pane = (typeof PANES)[number];
 
 /* Time between the last keystroke and running the notebook. */
 const STATUS_DELAY_MS = 200;
@@ -196,7 +190,6 @@ export type Opening = {
   source: string;
   line: string;
   other?: string;
-  tab: Tab;
   format?: string;
 };
 
@@ -214,16 +207,15 @@ export function fromLegacy(params: URLSearchParams): Opening | null {
   const two = (rest: string) =>
     [...lines, `b = ${patternLiteral(b)}`, rest].filter(Boolean).join("\n");
   if (MANY.has(op))
-    return { source: two(`result = a.${op}(b)`), line: "result", tab: "convert", format };
+    return { source: two(`result = a.${op}(b)`), line: "result", format };
   if (op === "difference")
-    return { source: two("result = a.difference(b)"), line: "result", tab: "convert", format };
+    return { source: two("result = a.difference(b)"), line: "result", format };
   if (op === "equivalent" || op === "subset")
-    return { source: two(""), line: "a", other: "b", tab: "compare" };
+    return { source: two(""), line: "a", other: "b" };
   if (op === "complement")
     return {
       source: [...lines, "result = a.complement()"].join("\n"),
       line: "result",
-      tab: "convert",
       format,
     };
   if (op === "repeat") {
@@ -233,16 +225,12 @@ export function fromLegacy(params: URLSearchParams): Opening | null {
     return {
       source: [...lines, `result = a.repeat(${range})`].join("\n"),
       line: "result",
-      tab: "convert",
       format,
     };
   }
-  const tab: Tab =
-    op === "strings" ? "strings" : op === "convert" || op === "dot" ? "convert" : "facts";
   return {
     source: lines.join("\n"),
     line: "a",
-    tab,
     format: op === "dot" ? "automaton" : format,
   };
 }

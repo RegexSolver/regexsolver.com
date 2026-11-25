@@ -3,7 +3,15 @@ import type { Comparison } from "../../lib/notebook";
 /* Two lines as two circles in the site's two inks, placed as their languages
    relate: the same, one inside the other, apart, or overlapping (the overlap
    in the computed colour). */
-export const Venn = ({ comparison, label }: { comparison: Comparison; label: string }) => {
+export const Venn = ({
+  comparison,
+  label,
+  className = "w-[200px] h-auto",
+}: {
+  comparison: Comparison;
+  label: string;
+  className?: string;
+}) => {
   const { equivalent, subset, superset, disjoint } = comparison;
   const a = "fill-(--set-a-12) stroke-set-a";
   const b = "fill-(--set-b-12) stroke-set-b";
@@ -12,7 +20,7 @@ export const Venn = ({ comparison, label }: { comparison: Comparison; label: str
       viewBox="0 0 220 120"
       role="img"
       aria-label={label}
-      className="w-[200px] h-auto shrink-0 [&_circle]:stroke-2"
+      className={`shrink-0 [&_circle]:stroke-[6] ${className}`}
     >
       {equivalent ? (
         <>
