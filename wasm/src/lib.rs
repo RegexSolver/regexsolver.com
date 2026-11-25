@@ -27,7 +27,7 @@ const EXECUTION_TIMEOUT_MS: u64 = 10_000;
 
 /// Largest automaton an operation may build. Keeps memory bounded: the page
 /// runs on the visitor's machine.
-const MAX_NUMBER_OF_STATES: usize = 20_000;
+const MAX_NUMBER_OF_STATES: usize = 100_000;
 
 #[wasm_bindgen]
 extern "C" {
