@@ -54,23 +54,32 @@ export type Pane = (typeof PANES)[number];
 const STATUS_DELAY_MS = 200;
 
 /* The lines of `source`, run after the visitor stops typing. While a run is
-   under way the previous lines stay, so the editor never flickers. */
+   under way the previous lines stay, so the editor never flickers.
+   `evaluated` is the source they were run from; `running` says a run is
+   under way. */
 export function useStatus(source: string) {
   const [lines, setLines] = useState<LineStatus[]>([]);
+  const [evaluated, setEvaluated] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
   useEffect(() => {
     const run = ++latest.current;
     const timer = setTimeout(
       () => {
+        setRunning(true);
         notebook<{ lines: LineStatus[] }>({ source, analysis: { kind: "status" } })
           .then((answer) => {
             if (run !== latest.current) return;
             setLines(answer.lines);
+            setEvaluated(source);
             setError(null);
+            setRunning(false);
           })
           .catch((err: Error) => {
-            if (run === latest.current) setError(err.message);
+            if (run !== latest.current) return;
+            setError(err.message);
+            setRunning(false);
           });
       },
       // The first run is not a keystroke: no wait.
@@ -78,7 +87,7 @@ export function useStatus(source: string) {
     );
     return () => clearTimeout(timer);
   }, [source]);
-  return { lines, error };
+  return { lines, evaluated, running, error };
 }
 
 /* ---- Analyses ---- */
@@ -119,6 +128,12 @@ export function peek<T>(cacheKey: string | null): { data?: T; error?: string } |
 
 export function isRunning(cacheKey: string | null) {
   return !!cacheKey && running.has(cacheKey);
+}
+
+/* Whether an analysis of the line whose key is `lineKey` is under way. */
+export function isLineBusy(lineKey: string) {
+  for (const key of running.keys()) if (key.split(":")[1] === lineKey) return true;
+  return false;
 }
 
 /* Computes `request` once under `cacheKey`. An engine that could not load is

@@ -6,18 +6,15 @@ import posthog, { analyticsEnabled } from "../../lib/posthog";
 import { type Operation, errorKind, operations, preloadEngine } from "../../lib/engine";
 import { INITIAL } from "../../lib/examples";
 import {
-  type Facts,
   type LineStatus,
   type Pane,
   PANES,
   type Tab,
   TABS,
-  analysisKey,
   decodeSource,
   encodeSource,
   fromLegacy,
-  isRunning,
-  peek,
+  isLineBusy,
   useAnswers,
   useStatus,
 } from "../../lib/notebook";
@@ -26,13 +23,12 @@ import { REGEXSOLVER_VERSION } from "../../lib/engineVersion";
 import { docsAt } from "../../lib/docs";
 import { CustomCodeTabs } from "../CustomCodeTabs";
 import { Link } from "../ui/Link";
-import type { Chip } from "./Editor";
+import type { Mark } from "./Editor";
 import {
   Inspector,
   PANE_LABELS,
   STRINGS_LIMIT,
   type StringsOptions,
-  lengthText,
 } from "./Inspector";
 
 /* CodeMirror is only needed here, and only in the browser. */
@@ -43,11 +39,6 @@ const Editor = dynamic(() => import("./Editor"), {
 
 const DEFAULT_FORMAT = "kleene2-5m-b16-t128";
 const DEFAULT_STRINGS: StringsOptions = { offset: 0, pathOrder: "sweep", characterOrder: "ascending" };
-
-const shortCount = (facts: Facts) => {
-  const c = facts.cardinality;
-  return c.kind === "integer" ? c.value.toLocaleString("en-US") : c.kind === "infinite" ? "∞" : "> 4.29 B";
-};
 
 /* The notebook demo, a workspace that fills the window below the bar: the
    editor on the left, the selected line's inspector on the right (its
@@ -68,7 +59,7 @@ export const Notebook = () => {
   // The line the visitor's cursor is on, if they moved it.
   const [cursorLine, setCursorLine] = useState<number | null>(null);
   const [opened, setOpened] = useState(false);
-  const { lines, error: statusError } = useStatus(source);
+  const { lines, evaluated, running, error: statusError } = useStatus(source);
   const answered = useAnswers();
 
   // Read the address bar once (a static export only has it in the browser).
@@ -155,30 +146,35 @@ export const Notebook = () => {
     }
   }, [lines]);
 
-  const chips = useMemo(() => {
-    const map = new Map<number, Chip>();
-    for (const l of lines) {
-      if (l.error) {
-        map.set(l.line, { text: l.error.message, tone: "error" });
-        continue;
-      }
-      if (!l.key || !l.length) continue;
-      const key = analysisKey("facts", l.key);
-      const facts = peek<Facts>(key)?.data;
-      const length = `len ${lengthText(l.length)}`;
-      map.set(
-        l.line,
-        isRunning(key)
-          ? { text: "computing…", tone: "mute" }
-          : facts
-            ? { text: `${shortCount(facts)} · ${length}`, tone: "computed" }
-            : { text: length, tone: "mute" },
-      );
-    }
+  /* Each line's mark. A line is not run yet when its text changed since the
+     last run, or when it reads such a line; it is running while a run that
+     covers it is under way, or while one of its analyses is. Blank lines and
+     comments get none. */
+  const marks = useMemo(() => {
+    const map = new Map<number, Mark>();
+    const now = source.split("\n");
+    const then = evaluated?.split("\n");
+    const stale = new Set<number>();
+    now.forEach((text, i) => {
+      if (then?.[i] !== text) stale.add(i + 1);
+    });
+    const lineOf = new Map(lines.map((l) => [l.name, l.line]));
+    for (const l of lines)
+      if (l.deps.some((d) => stale.has(lineOf.get(d) ?? -1))) stale.add(l.line);
+    now.forEach((text, i) => {
+      const n = i + 1;
+      if (/^\s*(#.*)?$/.test(text)) return;
+      const status = lines.find((l) => l.line === n);
+      if (stale.has(n) || !status)
+        map.set(n, running ? { state: "running", title: "Running" } : { state: "pending", title: "Not run yet" });
+      else if (status.error) map.set(n, { state: "error", title: status.error.message });
+      else if (status.key && isLineBusy(status.key)) map.set(n, { state: "running", title: "Computing" });
+      else map.set(n, { state: "done", title: "Run" });
+    });
     return map;
-    // `answered` changes whenever an analysis `peek` reads lands.
+    // `answered` changes whenever an analysis starts or lands (`isLineBusy`).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, answered]);
+  }, [source, evaluated, lines, running, answered]);
 
   const choosePane = (p: Pane) => {
     setPane(p);
@@ -239,7 +235,7 @@ export const Notebook = () => {
               onChange={setSource}
               onLine={setCursorLine}
               lines={lines}
-              chips={chips}
+              marks={marks}
               selected={line?.line ?? null}
               operations={ops}
             />

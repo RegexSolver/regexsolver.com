@@ -19,7 +19,6 @@ import {
 import {
   EditorState,
   type Extension,
-  RangeSetBuilder,
   StateEffect,
   StateField,
 } from "@codemirror/state";
@@ -38,9 +37,10 @@ import type { Operation } from "../../lib/engine";
 import { docs } from "../../lib/docs";
 import type { LineStatus } from "../../lib/notebook";
 
-/* What the editor shows beside a line: its length, its count once Facts has
-   run, or its error. */
-export type Chip = { text: string; tone: "mute" | "computed" | "error" };
+/* Where a line stands, shown at its end: run, running, not run yet (edited
+   since, or reading a line that was), or failed. `title` is what hovering
+   the mark says. */
+export type Mark = { state: "done" | "running" | "pending" | "error"; title: string };
 
 /* ---- Highlighting: the site's Prism colours (index.css), with a pattern's
    parts told apart: classes, escapes, quantifiers, alternation, and groups
@@ -121,25 +121,36 @@ const highlight = HighlightStyle.define([
   { tag: tags.punctuation, color: "var(--ink)" },
 ]);
 
-/* ---- Line status: chips, error underlines, and the colour of each line's
+/* ---- Line status: marks, error underlines, and the colour of each line's
    name (ink A for a pattern, the overlap for a computed term). ---- */
 
-type Decorated = { lines: LineStatus[]; chips: Map<number, Chip>; selected: number | null };
+type Decorated = { lines: LineStatus[]; marks: Map<number, Mark>; selected: number | null };
 
 const setDecorated = StateEffect.define<Decorated>();
 
-class ChipWidget extends WidgetType {
-  constructor(readonly chip: Chip) {
+/* The marks' icons, drawn in currentColor: a tick, a turning arc, an empty
+   ring, a cross. */
+const ICONS: Record<Mark["state"], string> = {
+  done: '<path d="M3.5 8.5l3 3 6-7"/>',
+  running: '<path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5"/>',
+  pending: '<circle cx="8" cy="8" r="4.5"/>',
+  error: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+};
+
+class MarkWidget extends WidgetType {
+  constructor(readonly mark: Mark) {
     super();
   }
-  eq(other: ChipWidget) {
-    return other.chip.text === this.chip.text && other.chip.tone === this.chip.tone;
+  eq(other: MarkWidget) {
+    return other.mark.state === this.mark.state && other.mark.title === this.mark.title;
   }
   toDOM() {
     const span = document.createElement("span");
-    span.className = `cm-nb-chip cm-nb-chip-${this.chip.tone}`;
-    span.textContent = this.chip.text;
-    span.title = this.chip.text;
+    span.className = `cm-nb-mark cm-nb-mark-${this.mark.state}`;
+    span.title = this.mark.title;
+    span.setAttribute("role", "img");
+    span.setAttribute("aria-label", this.mark.title);
+    span.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${ICONS[this.mark.state]}</svg>`;
     return span;
   }
   ignoreEvent() {
@@ -147,41 +158,44 @@ class ChipWidget extends WidgetType {
   }
 }
 
-function decorate(state: EditorState, { lines, chips, selected }: Decorated): DecorationSet {
-  const builder = new RangeSetBuilder<Decoration>();
+function decorate(state: EditorState, { lines, marks, selected }: Decorated): DecorationSet {
+  const ranges = [];
+  if (selected !== null && selected <= state.doc.lines)
+    ranges.push(selectedLine.range(state.doc.line(selected).from));
   for (const status of lines) {
     if (status.line > state.doc.lines) continue;
     const line = state.doc.line(status.line);
-    if (status.line === selected) builder.add(line.from, line.from, selectedLine);
-    const ranges: { from: number; to: number; deco: Decoration }[] = [];
     const name = status.name && line.text.match(/^\s*([A-Za-z_]\w*)/);
     if (name && status.name === name[1]) {
       const from = line.from + name[0].length - name[1].length;
       const input = status.deps.length === 0 && /^let \w+: Term = /.test(status.rust ?? "");
-      ranges.push({
-        from,
-        to: from + name[1].length,
-        deco: Decoration.mark({ class: input ? "cm-nb-input" : "cm-nb-computed" }),
-      });
+      ranges.push(
+        Decoration.mark({ class: input ? "cm-nb-input" : "cm-nb-computed" }).range(
+          from,
+          from + name[1].length,
+        ),
+      );
     }
     if (status.error) {
       const from = Math.min(line.from + status.error.from, line.to);
       const to = Math.min(line.from + Math.max(status.error.to, status.error.from + 1), line.to);
-      if (to > from) ranges.push({ from, to, deco: Decoration.mark({ class: "cm-nb-error" }) });
+      if (to > from) ranges.push(Decoration.mark({ class: "cm-nb-error" }).range(from, to));
     }
-    ranges.sort((a, b) => a.from - b.from);
-    for (const r of ranges) builder.add(r.from, r.to, r.deco);
-    const chip = chips.get(status.line);
-    if (chip)
-      builder.add(line.to, line.to, Decoration.widget({ widget: new ChipWidget(chip), side: 1 }));
   }
-  return builder.finish();
+  // Marks go by line number: a line just typed has one before the engine
+  // has seen it.
+  for (const [number, mark] of marks) {
+    if (number > state.doc.lines) continue;
+    const at = state.doc.line(number).to;
+    ranges.push(Decoration.widget({ widget: new MarkWidget(mark), side: 1 }).range(at));
+  }
+  return Decoration.set(ranges, true);
 }
 
 const selectedLine = Decoration.line({ class: "cm-nb-selected" });
 
 const decorations = StateField.define<{ data: Decorated; set: DecorationSet }>({
-  create: () => ({ data: { lines: [], chips: new Map(), selected: null }, set: Decoration.none }),
+  create: () => ({ data: { lines: [], marks: new Map(), selected: null }, set: Decoration.none }),
   update(value, tr) {
     let data = value.data;
     for (const effect of tr.effects) if (effect.is(setDecorated)) data = effect.value;
@@ -307,7 +321,7 @@ const theme = EditorView.theme({
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "var(--font-code)", lineHeight: "1.75", overflow: "auto" },
   ".cm-content": { padding: "12px 0", caretColor: "var(--set-a)" },
-  // A chip that does not fit beside its line wraps under it, inside the line.
+  // A mark that does not fit beside its line wraps under it, inside the line.
   ".cm-line": { padding: "0 20px 0 6px", display: "flow-root !important" },
   ".cm-gutters": {
     backgroundColor: "transparent",
@@ -345,18 +359,29 @@ const theme = EditorView.theme({
     backgroundColor: "var(--set-b-05)",
     textDecoration: "underline wavy var(--set-b)",
   },
-  ".cm-nb-chip": {
+  ".cm-nb-mark": {
     float: "right",
     marginLeft: "16px",
-    fontSize: "0.75rem",
-    maxWidth: "45%",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
+    width: "1em",
+    height: "1.75em",
+    display: "flex",
+    alignItems: "center",
   },
-  ".cm-nb-chip-mute": { color: "var(--mute)" },
-  ".cm-nb-chip-computed": { color: "var(--overlap)" },
-  ".cm-nb-chip-error": { color: "var(--set-b)" },
+  ".cm-nb-mark svg": {
+    width: "1em",
+    height: "1em",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: "1.75",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+  },
+  ".cm-nb-mark-done": { color: "var(--overlap)" },
+  ".cm-nb-mark-running": { color: "var(--set-a)" },
+  ".cm-nb-mark-running svg": { animation: "cm-nb-spin 0.8s linear infinite" },
+  ".cm-nb-mark-pending": { color: "var(--mute)" },
+  ".cm-nb-mark-error": { color: "var(--set-b)" },
+  "@keyframes cm-nb-spin": { to: { transform: "rotate(360deg)" } },
   ".cm-tooltip": {
     border: "1px solid var(--rule)",
     borderRadius: "var(--radius)",
@@ -382,7 +407,7 @@ type EditorProps = {
   /* The 1-based line the cursor is on. */
   onLine: (line: number) => void;
   lines: LineStatus[];
-  chips: Map<number, Chip>;
+  marks: Map<number, Mark>;
   /* The selected line (1-based), highlighted. */
   selected: number | null;
   operations: Operation[];
@@ -394,7 +419,7 @@ export default function Editor({
   onChange,
   onLine,
   lines,
-  chips,
+  marks,
   selected,
   operations,
 }: EditorProps) {
@@ -461,8 +486,8 @@ export default function Editor({
   }, [value]);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: setDecorated.of({ lines, chips, selected }) });
-  }, [lines, chips, selected]);
+    view.current?.dispatch({ effects: setDecorated.of({ lines, marks, selected }) });
+  }, [lines, marks, selected]);
 
   return <div ref={host} className="h-full min-h-[16rem]" />;
 }
