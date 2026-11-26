@@ -378,7 +378,8 @@ const InlineSelect = ({
       aria-label={label}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className={`appearance-none bg-transparent pr-4 font-mono text-[0.8125rem] font-normal ${tone} underline decoration-dotted underline-offset-4 cursor-pointer focus:outline-none focus-visible:decoration-solid`}
+      // The list takes the page's colours, not the value's ink.
+      className={`select-list appearance-none bg-transparent pr-4 font-mono text-[0.8125rem] font-normal ${tone} underline decoration-dotted underline-offset-4 cursor-pointer focus:outline-none focus-visible:decoration-solid [&_option]:bg-background [&_option]:text-foreground`}
     >
       {children}
     </select>
