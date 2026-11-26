@@ -184,8 +184,8 @@ const Summary = ({ lineKey, line, source }: PartProps) => {
     c.kind === "integer"
       ? `${c.value.toLocaleString("en-US")} ${c.value === 1 ? "string" : "strings"}`
       : c.kind === "infinite"
-        ? "infinitely many strings"
-        : "more than 4,294,967,295 strings";
+        ? "an infinite number of strings"
+        : "a lot of strings";
   return (
     <p className="font-mono text-[0.8125rem] text-muted-foreground">
       {data.empty ? (
