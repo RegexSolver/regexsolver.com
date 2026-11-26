@@ -89,7 +89,7 @@ export const Inspector = (props: InspectorProps) => {
             onClick={() => onRustOpen(true)}
             className={`${capLabel} cursor-pointer hover:text-foreground transition-colors`}
           >
-            VIEW IN RUST
+            VIEW CODE
           </button>
         </div>
         {broken ? (

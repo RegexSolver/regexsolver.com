@@ -37,10 +37,12 @@ export const Dialog = ({
       onClick={(e) => {
         if (e.target === ref.current) onClose();
       }}
-      className="m-auto w-[min(72rem,calc(100vw-2rem))] max-h-[calc(100dvh-4rem)] p-0 rounded-(--radius) border border-rule bg-background text-foreground shadow-xl backdrop:bg-ink/40"
+      // Near the top, not centred: a dialog that grows (a graph laying out,
+      // code) keeps its title where it was.
+      className="mx-auto mt-[8vh] mb-auto w-[min(72rem,calc(100vw-2rem))] max-h-[calc(92vh-2rem)] p-0 rounded-(--radius) border border-rule bg-background text-foreground shadow-xl backdrop:bg-ink/40"
     >
       {open && (
-        <div className="flex flex-col max-h-[calc(100dvh-4rem)]">
+        <div className="flex flex-col max-h-[calc(92vh-2rem)]">
           <div className="shrink-0 flex items-center gap-4 px-5 py-3 border-b border-rule">
             <h2 id={titleId} className={`${capLabel} flex-1 min-w-0`}>
               {title}
