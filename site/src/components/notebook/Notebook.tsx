@@ -7,9 +7,11 @@ import posthog, { analyticsEnabled, track } from "../../lib/posthog";
 import { type Operation, errorKind, operations, preloadEngine } from "../../lib/engine";
 import { type Example, INITIAL, exampleOf } from "../../lib/examples";
 import {
+  type Comparison,
   type LineStatus,
   type Saved,
   type Tab,
+  analysisKey,
   decodeSource,
   encodeSource,
   fromLegacy,
@@ -17,6 +19,7 @@ import {
   loadOldNotebooks,
   loadWorkspace,
   newTabId,
+  peek,
   saveWorkspace,
   useAnswers,
   useStatus,
@@ -28,6 +31,7 @@ import {
   usesModel,
 } from "../../lib/generateCode";
 import { REGEXSOLVER_VERSION } from "../../lib/engineVersion";
+import { type Suggestion, applyRename, suggest } from "../../lib/suggestions";
 import { docsAt } from "../../lib/docs";
 import { CustomCodeTabs } from "../CustomCodeTabs";
 import { Link } from "../ui/Link";
@@ -35,6 +39,7 @@ import { capLabel } from "../ui/form";
 import { Cheatsheet } from "./Cheatsheet";
 import type { Mark } from "./Editor";
 import { Examples } from "./Examples";
+import { CodeText } from "./PatternText";
 import { TabBar } from "./TabBar";
 import {
   CANCEL_AFTER_S,
@@ -79,40 +84,6 @@ const GROWTH = [5, 10, 20];
 
 /* A header action: a small-caps word with its icon. */
 const action = `${capLabel} flex items-center gap-1.5 cursor-pointer hover:text-foreground transition-colors`;
-
-type Suggestion = { kind: string; text: string };
-
-/* What TRY offers: lines to add, built from the notebook's own lines (the
-   selected one and Compare's other), leaving out what it already has. */
-function suggestions(named: LineStatus[], source: string, a?: string, b?: string): Suggestion[] {
-  const taken = new Set(named.map((l) => l.name));
-  const fresh = (name: string) => {
-    let candidate = name;
-    for (let i = 2; taken.has(candidate); i++) candidate = `${name}${i}`;
-    return candidate;
-  };
-  const list: Suggestion[] = [];
-  if (a && b)
-    list.push(
-      { kind: "assert_subset", text: `assert ${a}.subset(${b})` },
-      { kind: "intersection", text: `${fresh(`${a}_and_${b}`)} = ${a}.intersection(${b})` },
-      { kind: "difference", text: `${fresh(`${a}_not_${b}`)} = ${a}.difference(${b})` },
-      { kind: "assert_equivalent", text: `assert ${a}.equivalent(${b})` },
-    );
-  if (a)
-    list.push(
-      { kind: "complement", text: `${fresh(`not_${a}`)} = ${a}.complement()` },
-      { kind: "assert_finite", text: `assert ${a}.is_finite()` },
-      { kind: "repeat", text: `${fresh(`${a}_twice`)} = ${a}.repeat(2)` },
-    );
-  list.push({ kind: "pattern", text: `${fresh("word")} = /[a-z]+/` });
-  const have = source.split("\n").map((l) => l.replace(/#.*/, "").trim());
-  // An expression the notebook has already, under any name, is no news.
-  const expression = (text: string) => text.replace(/^\w+ = /, "");
-  return list
-    .filter((s) => !have.some((l) => l === s.text || expression(l) === expression(s.text)))
-    .slice(0, 3);
-}
 
 /* An empty notebook, as + opens it. */
 const BLANK: Saved = { source: "", line: "", other: null, format: DEFAULT_FORMAT, inputs: "" };
@@ -531,7 +502,26 @@ export const Notebook = () => {
   const others = valid.filter((l) => l.name !== subject && l.name !== tryFrom);
   const preferred = line && !line.name ? line.deps[1] : other;
   const otherName = (others.find((l) => l.name === preferred) ?? others[0])?.name ?? undefined;
-  const tries = suggestions(valid, source, tryFrom, otherName);
+  // TRY reads what Compare and Test found for the line, once they have run.
+  const otherLine = named.find((l) => l.name === otherName);
+  const relation =
+    line?.key && otherLine?.key
+      ? peek<Comparison>(analysisKey("compare", line.key, otherLine.key))?.data
+      : undefined;
+  const testList = inputs.split("\n");
+  const results = line?.key
+    ? peek<{ results: boolean[] }>(analysisKey("match", line.key, inputs))?.data?.results
+    : undefined;
+  const matching = results ? testList.find((s, i) => s.length > 0 && results[i]) : undefined;
+  const tries = suggest({ lines, source, selected: line, other: otherName, relation, matching });
+  const tryLine = (s: Suggestion) => {
+    if (s.rename) {
+      setCursorLine(null);
+      setSource((text) => applyRename(text, s.rename!));
+      setSelected(s.rename.to);
+    } else addLine(s.text);
+    track("notebook_try_clicked", { suggestion: s.kind });
+  };
 
   const view: NotebookView | null = subject
     ? {
@@ -669,14 +659,14 @@ export const Notebook = () => {
                 <button
                   key={s.text}
                   type="button"
-                  onClick={() => {
-                    addLine(s.text);
-                    track("notebook_try_clicked", { suggestion: s.kind });
-                  }}
-                  title="Add this line"
-                  className="text-left text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
+                  onClick={() => tryLine(s)}
+                  title={s.rename ? `Name line ${s.rename.line}` : "Add this line"}
+                  className="group text-left cursor-pointer rounded-(--radius) px-1.5 -mx-1.5 hover:bg-(--set-a-05) transition-colors"
                 >
-                  <span className="text-set-a">+</span> {s.text}
+                  <span className="text-set-a">{s.rename ? "✎" : "+"}</span>{" "}
+                  <span className="opacity-80 group-hover:opacity-100 transition-opacity">
+                    <CodeText code={s.text} />
+                  </span>
                 </button>
               ))}
             </div>
