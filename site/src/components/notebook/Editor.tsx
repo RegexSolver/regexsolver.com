@@ -376,7 +376,8 @@ const theme = EditorView.theme({
     fontSize: "0.75rem",
   },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 20px", minWidth: "40px" },
-  ".cm-nb-selected": { backgroundColor: "var(--set-a-05)" },
+  // The inspected line: a tint and a bar at its start, the inspector's ink.
+  ".cm-nb-selected": { backgroundColor: "var(--set-a-05)", boxShadow: "inset 2px 0 0 var(--set-a)" },
   ".cm-cursor": { borderLeftColor: "var(--set-a)", borderLeftWidth: "2px" },
   "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
     backgroundColor: "color-mix(in srgb, var(--set-a) 20%, transparent) !important",
@@ -516,14 +517,15 @@ export default function Editor({
       placeholder("name = /pattern/   name = other.operation(…)   assert a.subset(b)"),
       EditorView.contentAttributes.of({ "aria-label": "Notebook", spellcheck: "false" }),
       EditorView.updateListener.of((update) => {
+        const own = update.transactions.some((tr) => tr.annotation(Transaction.userEvent));
         if (update.docChanged) {
           latest.current.onChange(update.state.doc.toString());
-          if (update.transactions.some((tr) => tr.annotation(Transaction.userEvent)))
-            latest.current.onEdit?.();
+          if (own) latest.current.onEdit?.();
         }
         // Only the visitor's own moves: a notebook loaded from elsewhere
-        // keeps the line it opens on.
-        if ((update.docChanged || update.selectionSet) && update.view.hasFocus) {
+        // keeps the line it opens on. The click that focuses the editor
+        // moves the cursor before the focus lands, so focusing counts too.
+        if ((own || update.focusChanged) && update.view.hasFocus) {
           const head = update.state.selection.main.head;
           latest.current.onLine(update.state.doc.lineAt(head).number);
         }

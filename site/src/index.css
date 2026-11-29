@@ -237,6 +237,17 @@
     color: var(--overlap);
 }
 
+/* The notebook inspector's header when it turns to another line: a tint
+   that fades, so the change is seen. */
+@keyframes nb-flash {
+    from {
+        background-color: var(--set-a-12);
+    }
+    to {
+        background-color: transparent;
+    }
+}
+
 /* Entrance animation for page heroes. Defined once here; Header used to
    inject it inline. The reduced-motion block below flattens it to instant. */
 @keyframes fade-in {

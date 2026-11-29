@@ -40,6 +40,7 @@ import {
   STRINGS_PAGE,
   StopButton,
   type StringsOptions,
+  selectionOf,
   useElapsed,
 } from "./Inspector";
 
@@ -133,6 +134,9 @@ export const Notebook = () => {
   const [shared, setShared] = useState<"copied" | "refused" | null>(null);
   // The visitor's own notebook, set aside while they look at an example.
   const [mine, setMine] = useState<Saved | null>(null);
+  // On a phone, after the visitor picks a line: the inspector is below, so
+  // a button offers to go there until it is in view.
+  const [jumpOffer, setJumpOffer] = useState(false);
   const workspace = useRef<HTMLDivElement>(null);
   const { lines, evaluated, running, error: statusError } = useStatus(source);
   const answered = useAnswers();
@@ -228,16 +232,45 @@ export const Notebook = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, source, selected, other, format, inputs]);
 
-  // The cursor's line is the selected one, once the engine has named it: a
-  // line being typed is selected when its status arrives.
+  // The cursor's line is the selected one, once the engine has run it: a
+  // line being typed is selected when its status arrives. An `assert` line
+  // is selected by its number (`@4`).
   useEffect(() => {
-    const at = lines.find((l) => l.line === cursorLine && l.name);
+    const at = lines.find((l) => l.line === cursorLine);
+    if (!at) return;
+    const id = selectionOf(at);
+    if (id === selected) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (at?.name) setSelected(at.name);
+    setSelected(id);
+    setJumpOffer(true);
+    // Only the cursor and the lines move the selection here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines, cursorLine]);
 
   const named = lines.filter((l) => l.name);
-  const line: LineStatus | undefined = named.find((l) => l.name === selected) ?? named[0];
+  const line: LineStatus | undefined =
+    lines.find((l) => selectionOf(l) === selected) ?? named[0];
+
+  // The offer to go to the inspector stands until its header is in view, on
+  // a screen too narrow to show it beside the editor.
+  useEffect(() => {
+    if (!jumpOffer) return;
+    const check = () => {
+      const top = document.getElementById("inspector")?.getBoundingClientRect().top ?? 0;
+      if (!window.matchMedia("(max-width: 1023px)").matches || top < window.innerHeight - 200)
+        setJumpOffer(false);
+    };
+    check();
+    window.addEventListener("scroll", check, { passive: true });
+    return () => window.removeEventListener("scroll", check);
+  }, [jumpOffer, selected]);
+
+  // The cursor on a comment leaves the inspector where it was: say so.
+  const cursorText = cursorLine ? source.split("\n")[cursorLine - 1] : undefined;
+  const cursorNote =
+    line && cursorLine && cursorLine !== line.line && /^\s*#/.test(cursorText ?? "")
+      ? `Line ${cursorLine} is a comment: still inspecting line ${line.line}.`
+      : undefined;
 
   // Reports errors once per line and kind, never their text (patterns), and
   // checks once per line and answer.
@@ -356,18 +389,23 @@ export const Notebook = () => {
   };
 
   const valid = named.filter((l) => l.key && !l.error);
-  const others = valid.filter((l) => l.name !== line?.name);
-  const otherName = (others.find((l) => l.name === other) ?? others[0])?.name ?? undefined;
+  // What TRY and VIEW CODE are about: the line, or the first line an
+  // `assert` line reads, and the line it is compared with: Compare's, or the
+  // second line the `assert` line reads.
+  const subject = line?.name ?? line?.deps[0];
+  const others = valid.filter((l) => l.name !== subject);
+  const preferred = line && !line.name ? line.deps[1] : other;
+  const otherName = (others.find((l) => l.name === preferred) ?? others[0])?.name ?? undefined;
   const tries = suggestions(
     valid,
     source,
-    line && !line.error ? (line.name ?? undefined) : valid.at(-1)?.name ?? undefined,
+    line && !line.error ? subject : valid.at(-1)?.name ?? undefined,
     otherName,
   );
 
-  const view: NotebookView | null = line?.name
+  const view: NotebookView | null = subject
     ? {
-        target: line.name,
+        target: subject,
         inputs: inputs.split("\n"),
         strings,
         other: otherName,
@@ -533,6 +571,18 @@ export const Notebook = () => {
           className="hidden lg:block relative w-px bg-rule cursor-col-resize touch-none transition-colors hover:bg-set-a focus-visible:bg-set-a focus-visible:outline-none before:absolute before:inset-y-0 before:-left-1.5 before:-right-1.5 before:content-['']"
         />
 
+        {jumpOffer && line && (
+          <button
+            type="button"
+            onClick={() => {
+              document.getElementById("inspector")?.scrollIntoView({ behavior: "smooth" });
+              setJumpOffer(false);
+            }}
+            className="lg:hidden fixed z-20 bottom-4 inset-x-0 mx-auto w-fit max-w-[calc(100vw-2rem)] truncate px-3 py-1.5 rounded-full border border-rule bg-background shadow-lg font-mono text-xs text-foreground cursor-pointer"
+          >
+            ↓ Inspecting <span className="font-bold">{line.name ?? `line ${line.line}`}</span>
+          </button>
+        )}
         {line && (
           <Inspector
             className="border-t border-rule lg:border-t-0"
@@ -554,6 +604,11 @@ export const Notebook = () => {
             strings={strings}
             onStrings={setStrings}
             onAddLine={addLine}
+            onSelect={(l) => {
+              setCursorLine(null);
+              setSelected(selectionOf(l));
+            }}
+            cursorNote={cursorNote}
             onTest={(value) => {
               setInputs((i) => {
                 const list = i.split("\n");

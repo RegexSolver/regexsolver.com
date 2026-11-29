@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Check, ChevronDown, Dices } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Dices } from "lucide-react";
 import posthog, { analyticsEnabled, track } from "../../lib/posthog";
 import {
   type ModelProgress,
@@ -67,49 +67,188 @@ type InspectorProps = {
   onAddLine: (line: string) => void;
   /* Adds a string to Test. */
   onTest: (value: string) => void;
+  /* Inspects another line (‹ ›, the lines it reads). */
+  onSelect: (line: LineStatus) => void;
+  /* Why the cursor's line is not the one inspected, when that may puzzle. */
+  cursorNote?: string;
 };
 
-/* The selected line, all at once and in plain text: what it matches in short,
-   strings tested against it, strings it matches, how it compares with
-   another line, and a pattern for it. Each part is computed once per line
-   and kept. */
+/* The parts of a term line, in order, as the index under the header names
+   them. */
+const PARTS = [
+  ["test", "Test"],
+  ["strings", "Strings"],
+  ["compare", "Compare"],
+  ["convert", "Convert"],
+] as const;
+
+/* Whether `line` is an `assert` line: it has no name. */
+export const isCheck = (line: LineStatus) => !line.name;
+
+/* The id the notebook selects `line` by: its name, or `@N` for the `assert`
+   line on line N. */
+export const selectionOf = (line: LineStatus) => line.name ?? `@${line.line}`;
+
+/* The selected line, all at once and in plain text, under a header that stays
+   in view: its number, name and source, the lines it reads, and what it
+   matches in short. A term line goes on with the strings tested against it,
+   strings it matches, how it compares with another line, and a pattern for
+   it, each part a question with its answer first, reached from the index
+   under the header; an `assert` line with whether it holds, why, and how the
+   two lines it reads compare. Each part is computed once per line and kept. */
 export const Inspector = (props: InspectorProps) => {
-  const { line, rust, rustOpen, onRustOpen, className = "" } = props;
-  const name = line.name ?? `line ${line.line}`;
+  const { line, lines, source, rust, rustOpen, onRustOpen, onSelect, cursorNote, className = "" } = props;
+  const check = isCheck(line);
+  const name = line.name ?? "assert";
   const input = line.deps.length === 0 && /^let \w+: Term = /.test(line.rust ?? "");
-  const broken = line.error || !line.key;
+  const broken = !!line.error || (!check && !line.key);
+  const text = (source.split("\n")[line.line - 1] ?? "").trim();
+  const at = lines.findIndex((l) => l.line === line.line);
+  const step = (by: number) => lines[at + by] && onSelect(lines[at + by]);
+  const byName = (dep: string) => lines.find((l) => l.name === dep);
+
+  const scroller = useRef<HTMLElement>(null);
+  const header = useRef<HTMLElement>(null);
+  const [current, setCurrent] = useState<string>(PARTS[0][0]);
+  // Until then (a `performance.now()` time), the part jumped to stays the
+  // current one, though the scroll stopped short of it (near the end of the
+  // column).
+  const pinned = useRef(0);
+  // The part in view: the last whose top has passed under the header, in the
+  // inspector's own scroll (beside the editor) or the window's (stacked).
+  useEffect(() => {
+    const update = () => {
+      if (performance.now() < pinned.current) return;
+      const below = header.current?.getBoundingClientRect().bottom ?? 0;
+      let inView: string = PARTS[0][0];
+      for (const [id] of PARTS) {
+        const part = document.getElementById(`part-${id}`);
+        if (part && part.getBoundingClientRect().top <= below + 24) inView = id;
+      }
+      const s = scroller.current;
+      if (s && s.scrollHeight > s.clientHeight && s.scrollTop + s.clientHeight >= s.scrollHeight - 2)
+        inView = PARTS[PARTS.length - 1][0];
+      setCurrent(inView);
+    };
+    const s = scroller.current;
+    s?.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => {
+      s?.removeEventListener("scroll", update);
+      window.removeEventListener("scroll", update);
+    };
+  }, [line.line]);
+  /* `at`: the click's time, on the `performance.now()` clock. */
+  const jump = (id: string, at: number) => {
+    const part = document.getElementById(`part-${id}`);
+    const s = scroller.current;
+    if (!part || !header.current) return;
+    setCurrent(id);
+    pinned.current = at + 900;
+    const by = part.getBoundingClientRect().top - header.current.getBoundingClientRect().bottom - 12;
+    if (s && s.scrollHeight > s.clientHeight) s.scrollBy({ top: by, behavior: "smooth" });
+    else window.scrollBy({ top: by, behavior: "smooth" });
+  };
+
+  const stepButton = `p-0.5 rounded-(--radius) text-muted-foreground hover:text-foreground hover:bg-(--set-a-05) disabled:opacity-30 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default transition-colors`;
   return (
     <section
+      id="inspector"
+      ref={scroller}
       aria-label="Inspector"
-      className={`flex flex-col gap-7 min-w-0 min-h-0 overflow-auto px-5 py-4 ${className}`}
+      className={`flex flex-col gap-6 min-w-0 min-h-0 overflow-auto px-5 pb-6 ${className}`}
     >
-      <header className="flex flex-col gap-1">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4">
-          <span className="flex items-baseline gap-3 min-w-0">
-            <span className={`font-mono text-[0.9375rem] font-bold ${input ? "text-set-a" : "text-overlap"}`}>
-              {name}
+      <header
+        ref={header}
+        className="sticky top-0 z-10 -mx-5 px-5 pt-3 pb-3 flex flex-col gap-2.5 bg-background border-b border-rule"
+      >
+        {/* Keyed by the line, so a change of line flashes. */}
+        <div
+          key={selectionOf(line)}
+          className="flex flex-col gap-1 -mx-2 px-2 py-1 rounded-(--radius) animate-[nb-flash_0.9s_ease-out]"
+        >
+          <div className="flex items-center justify-between gap-x-4">
+            <span className="flex items-center gap-2 min-w-0">
+              <span className="flex items-center">
+                <button type="button" onClick={() => step(-1)} disabled={at <= 0} aria-label="Previous line" title="Previous line" className={stepButton}>
+                  <ChevronLeft aria-hidden className="w-4 h-4" />
+                </button>
+                <button type="button" onClick={() => step(1)} disabled={at < 0 || at >= lines.length - 1} aria-label="Next line" title="Next line" className={stepButton}>
+                  <ChevronRight aria-hidden className="w-4 h-4" />
+                </button>
+              </span>
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                {String(line.line).padStart(2, "0")}
+              </span>
+              <span
+                className={`font-mono text-[0.9375rem] font-bold truncate ${check ? "text-(--prism-keyword)" : input ? "text-set-a" : "text-overlap"}`}
+              >
+                {name}
+              </span>
+              <span className="font-mono text-xs text-muted-foreground shrink-0">
+                {check ? "a check" : input ? "a pattern" : "computed"}
+              </span>
             </span>
-            <span className="font-mono text-xs text-muted-foreground truncate">
-              {input ? "pattern" : line.deps.length ? `from ${line.deps.join(", ")}` : ""}
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => onRustOpen(true)}
-            className={`${capLabel} cursor-pointer hover:text-foreground transition-colors`}
-          >
-            VIEW CODE
-          </button>
-        </div>
-        {broken ? (
-          <p className="font-mono text-[0.8125rem] text-set-b">
-            {line.error?.message ?? "This line has an error."}
+            <button
+              type="button"
+              onClick={() => onRustOpen(true)}
+              className={`${capLabel} shrink-0 cursor-pointer hover:text-foreground transition-colors`}
+            >
+              VIEW CODE
+            </button>
+          </div>
+          <p className="font-mono text-xs text-muted-foreground truncate" title={text}>
+            {text}
           </p>
-        ) : (
-          <Summary lineKey={line.key!} {...props} />
+          {line.deps.length > 0 && (
+            <p className="flex flex-wrap items-baseline gap-x-2 font-mono text-xs text-muted-foreground">
+              {check ? "reads" : "from"}
+              {line.deps.map((dep) => {
+                const target = byName(dep);
+                return (
+                  <button
+                    key={dep}
+                    type="button"
+                    disabled={!target}
+                    onClick={() => target && onSelect(target)}
+                    title={`Inspect ${dep}`}
+                    className="text-foreground underline decoration-dotted underline-offset-4 hover:text-set-a cursor-pointer transition-colors"
+                  >
+                    {dep}
+                  </button>
+                );
+              })}
+            </p>
+          )}
+          {line.error ? (
+            <p className="font-mono text-[0.8125rem] text-set-b">{line.error.message}</p>
+          ) : check ? (
+            line.check && <Verdict check={line.check} />
+          ) : broken ? (
+            <p className="font-mono text-[0.8125rem] text-set-b">This line has an error.</p>
+          ) : (
+            <Summary lineKey={line.key!} {...props} />
+          )}
+          {cursorNote && <p className="text-xs text-muted-foreground italic">{cursorNote}</p>}
+        </div>
+        {!check && !broken && (
+          <nav aria-label="Parts" className="flex items-center gap-1 font-mono text-xs">
+            {PARTS.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={(e) => jump(id, e.timeStamp)}
+                aria-current={current === id || undefined}
+                className={`px-2 py-0.5 rounded-(--radius) cursor-pointer transition-colors ${current === id ? "bg-(--set-a-05) text-set-a" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
         )}
       </header>
-      {!broken && (
+      {!broken && !check && (
         <>
           <MatchPart lineKey={line.key!} {...props} />
           <StringsPart lineKey={line.key!} {...props} />
@@ -117,30 +256,72 @@ export const Inspector = (props: InspectorProps) => {
           <ConvertPart lineKey={line.key!} {...props} />
         </>
       )}
-      <Dialog open={rustOpen} onClose={() => onRustOpen(false)} title={<>{name} IN RUST</>}>
+      {check && !line.error && <CheckParts {...props} />}
+      <Dialog open={rustOpen} onClose={() => onRustOpen(false)} title={<>THE NOTEBOOK IN RUST</>}>
         {rust}
       </Dialog>
     </section>
   );
 };
 
-/* A part: its label, what sits on the label's row, then its content. */
+/* Whether an `assert` line holds, in a word, and why. */
+const Verdict = ({ check }: { check: { passed: boolean; message: string } }) => (
+  <p className="flex items-start gap-2 text-[0.8125rem]">
+    <span className={`flex items-center gap-1 font-mono font-bold shrink-0 ${check.passed ? "text-overlap" : "text-set-b"}`}>
+      <Tick ok={check.passed} tone={check.passed ? "text-overlap" : "text-set-b"} />
+      {check.passed ? "Holds" : "Fails"}
+    </span>
+    <span className="text-foreground">{check.message}</span>
+  </p>
+);
+
+/* Below an `assert` line's verdict: how the first two lines it reads compare,
+   or, reading one, a pointer to it. */
+const CheckParts = (props: InspectorProps) => {
+  const { line, lines } = props;
+  const read = line.deps
+    .map((d) => lines.find((l) => l.name === d))
+    .filter((l): l is LineStatus => !!l && !!l.key && !l.error);
+  if (read.length >= 2)
+    return (
+      <ComparePart {...props} line={read[0]} lineKey={read[0].key!} other={read[1].name} fixed />
+    );
+  return (
+    <p className="text-[0.8125rem] text-muted-foreground">
+      Select a line it reads, above, to see its strings and compare it.
+    </p>
+  );
+};
+
+/* A part: its question (with the controls that pick what it asks about),
+   what sits on the question's row, a row of settings, then its answer. */
 const Part = ({
-  label,
+  id,
+  question,
   aside,
+  settings,
   children,
 }: {
-  label: React.ReactNode;
+  id: string;
+  question: React.ReactNode;
   aside?: React.ReactNode;
+  settings?: React.ReactNode;
   children: React.ReactNode;
 }) => (
-  <div className="flex flex-col gap-2 min-w-0">
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 min-h-7">
-      <span className={`${capLabel} flex items-center gap-2`}>{label}</span>
+  <section id={`part-${id}`} className="flex flex-col gap-3 min-w-0 pt-5 border-t border-rule first-of-type:border-t-0 first-of-type:pt-0">
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 min-h-7">
+      <h3 className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.875rem] font-medium text-foreground">
+        {question}
+      </h3>
       {aside}
     </div>
+    {settings && (
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-xs text-muted-foreground">
+        {settings}
+      </div>
+    )}
     {children}
-  </div>
+  </section>
 );
 
 type PartProps = InspectorProps & { lineKey: string };
@@ -289,13 +470,17 @@ const Summary = ({ lineKey, line, source }: PartProps) => {
         ? "an infinite number of strings"
         : `about ${powerOfTen(c.log10)} strings`;
   return (
-    <p className="font-mono text-[0.8125rem] text-muted-foreground">
+    <p className="text-[0.8125rem] text-muted-foreground">
       {data.empty ? (
-        "matches no string"
+        "Matches no string."
+      ) : data.total ? (
+        <>
+          Matches <span className="font-mono text-overlap">every string</span>.
+        </>
       ) : (
         <>
-          <span className="text-overlap">{count}</span> · length {lengthText(data.length)}
-          {data.total && " · every string"}
+          Matches <span className="font-mono text-overlap">{count}</span>, of length{" "}
+          <span className="font-mono text-foreground">{lengthText(data.length)}</span>.
         </>
       )}
     </p>
@@ -315,12 +500,14 @@ function useSettled<T>(value: T) {
   return settled;
 }
 
-const Tick = ({ ok }: { ok: boolean }) => (
+/* A tick or a cross. Test's crosses are muted: red there would read as the
+   other line of Compare, or as an error. */
+const Tick = ({ ok, tone }: { ok: boolean; tone?: string }) => (
   <svg
     viewBox="0 0 16 16"
     role="img"
     aria-label={ok ? "matches" : "does not match"}
-    className={`w-3.5 h-3.5 fill-none stroke-current [stroke-width:1.75] [stroke-linecap:round] [stroke-linejoin:round] ${ok ? "text-overlap" : "text-set-b"}`}
+    className={`w-3.5 h-3.5 shrink-0 fill-none stroke-current [stroke-width:1.75] [stroke-linecap:round] [stroke-linejoin:round] ${tone ?? (ok ? "text-overlap" : "text-muted-foreground")}`}
   >
     <path d={ok ? "M3.5 8.5l3 3 6-7" : "M4.5 4.5l7 7M11.5 4.5l-7 7"} />
   </svg>
@@ -338,7 +525,8 @@ const MatchPart = ({ lineKey, line, source, inputs, onInputs }: PartProps) => {
   const hits = data ? data.results.filter((r, i) => r && list[i].length > 0).length : 0;
   return (
     <Part
-      label={<label htmlFor="match-inputs">TEST</label>}
+      id="test"
+      question={<label htmlFor="match-inputs">Does it match these?</label>}
       aside={
         <span className="font-mono text-xs text-muted-foreground">
           {data && shown > 0 ? `${hits} of ${shown} match` : "one string per line"}
@@ -368,13 +556,13 @@ const MatchPart = ({ lineKey, line, source, inputs, onInputs }: PartProps) => {
   );
 };
 
-/* A small inline field, underlined, for the parts' parameters. */
+/* A small boxed field for the parts' settings. */
 const fieldClass =
-  "h-6 bg-transparent border-b border-rule focus:border-set-a focus:outline-none font-mono text-xs text-foreground text-center placeholder:text-muted-foreground";
+  "h-6 px-1.5 rounded-(--radius) border border-rule bg-transparent hover:border-mute focus:border-set-a focus:outline-none font-mono text-xs text-foreground text-center placeholder:text-muted-foreground transition-colors";
 
-/* A word that switches a part's mode, underlined when it is the one on. */
+/* One side of a two-way switch, filled when it is the one on. */
 const modeClass = (on: boolean) =>
-  `cursor-pointer transition-colors ${on ? "text-foreground underline underline-offset-4" : "hover:text-foreground"}`;
+  `px-2 py-0.5 cursor-pointer transition-colors ${on ? "bg-(--set-a-05) text-set-a" : "text-muted-foreground hover:text-foreground"}`;
 
 const StringsPart = ({ lineKey, line, source, strings, onStrings, onTest }: PartProps) => {
   // The fields as typed; asked once typing settles.
@@ -411,12 +599,14 @@ const StringsPart = ({ lineKey, line, source, strings, onStrings, onTest }: Part
   };
   return (
     <Part
-      label={
-        <>
-          STRINGS
-          <span className="flex items-center gap-2 font-mono text-xs normal-case tracking-normal font-normal">
+      id="strings"
+      question="Strings it matches"
+      aside={
+        <span className="flex items-center gap-2">
+          <span role="group" aria-label="Order" className="inline-flex rounded-(--radius) border border-rule overflow-hidden font-mono text-xs">
             <button
               type="button"
+              aria-pressed={random}
               onClick={() => onStrings({ ...strings, order: "random", limit: STRINGS_PAGE })}
               className={modeClass(random)}
             >
@@ -424,61 +614,64 @@ const StringsPart = ({ lineKey, line, source, strings, onStrings, onTest }: Part
             </button>
             <button
               type="button"
+              aria-pressed={!random}
               onClick={() => onStrings({ ...strings, order: "shortest", limit: STRINGS_PAGE })}
-              className={modeClass(!random)}
+              className={`${modeClass(!random)} border-l border-rule`}
             >
               shortest
             </button>
-            {random && (
-              <button
-                type="button"
-                onClick={() => {
-                  onStrings({ ...strings, seed: seed + 1, limit: STRINGS_PAGE });
-                  track("notebook_strings_shuffled");
-                }}
-                aria-label="Draw other strings"
-                title="Draw other strings"
-                className="p-0.5 cursor-pointer text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <Dices aria-hidden className="w-3.5 h-3.5" />
-              </button>
-            )}
           </span>
-        </>
+          {random && (
+            <button
+              type="button"
+              onClick={() => {
+                onStrings({ ...strings, seed: seed + 1, limit: STRINGS_PAGE });
+                track("notebook_strings_shuffled");
+              }}
+              aria-label="Draw other strings"
+              title="Draw other strings"
+              className="p-1 rounded-(--radius) border border-rule cursor-pointer text-muted-foreground hover:text-foreground hover:border-mute transition-colors"
+            >
+              <Dices aria-hidden className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </span>
       }
-      aside={
-        <span className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
-          <label className="flex items-center gap-1.5">
-            length
+      settings={
+        <>
+          <span className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5">
+              length
+              <input
+                aria-label="Shortest length"
+                inputMode="numeric"
+                value={draft.minLength}
+                onChange={(e) => setDraft({ ...draft, minLength: number(e.target.value, 0)! })}
+                className={`${fieldClass} w-9`}
+              />
+            </label>
+            to
             <input
-              aria-label="Shortest length"
+              aria-label="Longest length"
               inputMode="numeric"
-              value={draft.minLength}
-              onChange={(e) => setDraft({ ...draft, minLength: number(e.target.value, 0)! })}
-              className={`${fieldClass} w-7`}
+              placeholder="∞"
+              value={draft.maxLength ?? ""}
+              onChange={(e) => setDraft({ ...draft, maxLength: number(e.target.value, null) })}
+              className={`${fieldClass} w-9`}
             />
-          </label>
-          –
-          <input
-            aria-label="Longest length"
-            inputMode="numeric"
-            placeholder="∞"
-            value={draft.maxLength ?? ""}
-            onChange={(e) => setDraft({ ...draft, maxLength: number(e.target.value, null) })}
-            className={`${fieldClass} w-7`}
-          />
-          <label className="flex items-center gap-1.5 ml-2">
-            characters
+          </span>
+          <label className="flex items-center gap-1.5">
+            made of
             <input
               aria-label="Characters, as a character class"
-              placeholder="any"
+              placeholder="any character"
               spellCheck={false}
               value={draft.charset}
               onChange={(e) => setDraft({ ...draft, charset: e.target.value })}
-              className={`${fieldClass} w-20 text-set-a`}
+              className={`${fieldClass} w-28 text-set-a`}
             />
           </label>
-        </span>
+        </>
       }
     >
       {error ? (
@@ -513,7 +706,7 @@ const characters = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "cha
 const candidatesOf = ({ lines, line }: InspectorProps) =>
   lines.filter((l) => l.name && l.key && !l.error && l.name !== line.name);
 
-/* A select that reads as text: the value underlined, a small chevron. */
+/* A select drawn as a small box with a chevron, inside a part's question. */
 const InlineSelect = ({
   label,
   value,
@@ -527,22 +720,28 @@ const InlineSelect = ({
   tone?: string;
   children: React.ReactNode;
 }) => (
-  <span className="relative inline-flex items-center normal-case tracking-normal">
+  <span className="relative inline-flex items-center min-w-0 max-w-full">
     <select
       aria-label={label}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       // The list takes the page's colours, not the value's ink.
-      className={`select-list appearance-none bg-transparent pr-4 font-mono text-[0.8125rem] font-normal ${tone} underline decoration-dotted underline-offset-4 cursor-pointer focus:outline-none focus-visible:decoration-solid [&_option]:bg-background [&_option]:text-foreground`}
+      className={`select-list appearance-none max-w-full truncate bg-transparent pl-2 pr-6 py-0.5 rounded-(--radius) border border-rule hover:border-mute focus:border-set-a focus:outline-none font-mono text-[0.8125rem] font-normal ${tone} cursor-pointer transition-colors [&_option]:bg-background [&_option]:text-foreground`}
     >
       {children}
     </select>
-    <ChevronDown aria-hidden className="pointer-events-none absolute right-0 w-3 h-3 text-muted-foreground" />
+    <ChevronDown aria-hidden className="pointer-events-none absolute right-1.5 w-3 h-3 text-muted-foreground" />
   </span>
 );
 
-const ComparePart = (props: PartProps) => {
-  const { lineKey, line, source } = props;
+/* A swatch of a Compare colour, beside the part it names. */
+const Swatch = ({ tone }: { tone: string }) => (
+  <span aria-hidden className={`inline-block w-2.5 h-2.5 rounded-[2px] shrink-0 ${tone}`} />
+);
+
+/* `fixed`: the other line is given (an `assert` line's), not picked. */
+const ComparePart = (props: PartProps & { fixed?: boolean }) => {
+  const { lineKey, line, source, fixed } = props;
   const candidates = candidatesOf(props);
   const chosen = candidates.find((l) => l.name === props.other) ?? candidates[0];
   const { data, error, retry } = useAnalysis<Comparison>(
@@ -553,7 +752,21 @@ const ComparePart = (props: PartProps) => {
   if (!chosen) return null;
   const a = line.name!;
   const b = chosen.name!;
-  const relation = !data
+  // The relation as a sentence, the answer to the part's question.
+  const A = <span className="font-mono text-set-a">{a}</span>;
+  const B = <span className="font-mono text-set-b">{b}</span>;
+  const relation = !data ? null : data.equivalent ? (
+    <>{A} and {B} match the same strings.</>
+  ) : data.subset ? (
+    <>Every string {A} matches, {B} matches too.</>
+  ) : data.superset ? (
+    <>{A} matches every string {B} matches, and more.</>
+  ) : data.disjoint ? (
+    <>{A} and {B} have no string in common.</>
+  ) : (
+    <>{A} and {B} overlap.</>
+  );
+  const word = !data
     ? ""
     : data.equivalent
       ? "equivalent"
@@ -564,34 +777,32 @@ const ComparePart = (props: PartProps) => {
           : data.disjoint
             ? "disjoint"
             : "overlapping";
-  const rows: [React.ReactNode, string[], string][] = data
+  const rows: [React.ReactNode, string[], string, string][] = data
     ? [
-        [<>only in <span className="text-set-a">{a}</span></>, data.onlyTarget, "text-set-a"],
-        ["in both", data.both, "text-overlap"],
-        [<>only in <span className="text-set-b">{b}</span></>, data.onlyOther, "text-set-b"],
+        [<>only in {a}</>, data.onlyTarget, "text-set-a", "bg-set-a"],
+        ["in both", data.both, "text-overlap", "bg-overlap"],
+        [<>only in {b}</>, data.onlyOther, "text-set-b", "bg-set-b"],
       ]
     : [];
   return (
     <Part
-      label={
+      id="compare"
+      question={
         <>
-          COMPARE WITH
-          <InlineSelect label="Compare with" value={b} onChange={props.onOther} tone="text-set-b">
-            {candidates.map((l) => (
-              <option key={l.name}>{l.name}</option>
-            ))}
-          </InlineSelect>
-        </>
-      }
-      aside={
-        data && (
-          <span
-            className={`flex items-center gap-1.5 font-mono text-xs ${data.equivalent ? "text-overlap" : "text-muted-foreground"}`}
-          >
-            <Venn comparison={data} label={relation} className="w-7 h-auto" />
-            {relation}
+          How does <span className="font-mono text-set-a">{a}</span> compare with
+          <span className="inline-flex items-center gap-0.5 min-w-0">
+            {fixed ? (
+              <span className="font-mono text-set-b">{b}</span>
+            ) : (
+              <InlineSelect label="Compare with" value={b} onChange={props.onOther} tone="text-set-b">
+                {candidates.map((l) => (
+                  <option key={l.name}>{l.name}</option>
+                ))}
+              </InlineSelect>
+            )}
+            ?
           </span>
-        )
+        </>
       }
     >
       {error ? (
@@ -599,10 +810,18 @@ const ComparePart = (props: PartProps) => {
       ) : !data ? (
         <Computing section="compare" />
       ) : (
+        <>
+        <p className="flex items-center gap-3 text-[0.9375rem]">
+          <Venn comparison={data} label={word} className="w-11 h-auto shrink-0" />
+          <span className={data.equivalent ? "text-overlap" : "text-foreground"}>{relation}</span>
+        </p>
         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 font-mono text-[0.8125rem]">
-          {rows.map(([label, values, tone], i) => (
+          {rows.map(([label, values, tone, swatch], i) => (
             <div key={i} className="contents">
-              <dt className="text-xs text-muted-foreground pt-px">{label}</dt>
+              <dt className="flex items-center gap-1.5 self-start h-5 text-xs text-muted-foreground">
+                <Swatch tone={swatch} />
+                {label}
+              </dt>
               <dd className="flex flex-wrap gap-x-3 gap-y-0.5 min-w-0">
                 {values.length === 0 ? (
                   <span className="text-muted-foreground">none</span>
@@ -613,6 +832,7 @@ const ComparePart = (props: PartProps) => {
             </div>
           ))}
         </dl>
+        </>
       )}
     </Part>
   );
@@ -673,9 +893,10 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
   const action = `${capLabel} hover:text-foreground transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default`;
   return (
     <Part
-      label={
+      id="convert"
+      question={
         <>
-          AS
+          Write it as
           <InlineSelect label="Convert to" value={format} onChange={onFormat}>
             <option value="automaton">an automaton</option>
             <option value="state_elimination">a pattern, by state elimination</option>
