@@ -11,6 +11,12 @@ import {
 } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
+  highlightSelectionMatches,
+  openSearchPanel,
+  search,
+  searchKeymap,
+} from "@codemirror/search";
+import {
   HighlightStyle,
   StreamLanguage,
   bracketMatching,
@@ -182,6 +188,22 @@ class MarkWidget extends WidgetType {
   }
   ignoreEvent() {
     return false;
+  }
+  /* The mark floats at the line's right edge, out of the text's flow, so a
+     position beside it (where the cursor is at the end of the line, where a
+     suggestion list or a tooltip opens) is where the text ends, not where
+     the mark is drawn. */
+  coordsAt(dom: HTMLElement) {
+    // The end of what comes before the mark on its line (a collapsed range
+    // beside a float has no box to measure).
+    const line = dom.parentElement;
+    if (!line) return null;
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    range.setEndBefore(dom);
+    const rects = range.getClientRects();
+    const last = rects[rects.length - 1];
+    return last ? { left: last.right, right: last.right, top: last.top, bottom: last.bottom } : null;
   }
 }
 
@@ -440,6 +462,79 @@ const theme = EditorView.theme({
   },
   ".cm-nb-mark-failed svg": { flexShrink: "0" },
   "@keyframes cm-nb-spin": { to: { transform: "rotate(360deg)" } },
+  // The search panel: the site's fields, buttons and small caps.
+  ".cm-panels": {
+    backgroundColor: "var(--background)",
+    color: "var(--ink)",
+  },
+  ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--rule)" },
+  ".cm-search": {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: "6px 10px",
+    padding: "8px 20px !important",
+    fontFamily: "var(--font-code)",
+    fontSize: "0.75rem",
+  },
+  ".cm-search br": { display: "none" },
+  ".cm-search .cm-textfield": {
+    height: "26px",
+    margin: "0",
+    padding: "0 8px",
+    border: "1px solid var(--rule)",
+    borderRadius: "var(--radius)",
+    backgroundColor: "transparent",
+    color: "var(--ink)",
+    fontFamily: "var(--font-code)",
+    fontSize: "0.8125rem",
+    outline: "none",
+  },
+  ".cm-search .cm-textfield:focus": { borderColor: "var(--set-a)" },
+  ".cm-search .cm-button": {
+    height: "26px",
+    margin: "0",
+    padding: "0 8px",
+    border: "1px solid var(--rule)",
+    borderRadius: "var(--radius)",
+    backgroundImage: "none",
+    backgroundColor: "transparent",
+    color: "var(--mute)",
+    fontFamily: "var(--font-code)",
+    fontSize: "0.6875rem",
+    letterSpacing: "0.1em",
+    textTransform: "uppercase",
+    cursor: "pointer",
+  },
+  ".cm-search .cm-button:hover": { color: "var(--ink)", borderColor: "var(--mute)" },
+  ".cm-search label": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "4px",
+    color: "var(--mute)",
+    cursor: "pointer",
+  },
+  ".cm-search input[type=checkbox]": { accentColor: "var(--set-a)", margin: "0" },
+  ".cm-search button[name=close]": {
+    position: "static",
+    marginLeft: "auto",
+    padding: "0 4px",
+    fontSize: "1rem",
+    lineHeight: "1",
+    color: "var(--mute)",
+    background: "none",
+    border: "none",
+    cursor: "pointer",
+  },
+  ".cm-searchMatch": {
+    backgroundColor: "color-mix(in srgb, var(--overlap) 22%, transparent)",
+    outline: "1px solid color-mix(in srgb, var(--overlap) 45%, transparent)",
+    borderRadius: "2px",
+  },
+  ".cm-searchMatch-selected": {
+    backgroundColor: "color-mix(in srgb, var(--overlap) 45%, transparent)",
+  },
+  ".cm-selectionMatch": { backgroundColor: "color-mix(in srgb, var(--set-a) 14%, transparent)" },
   ".cm-tooltip": {
     border: "1px solid var(--rule)",
     borderRadius: "var(--radius)",
@@ -501,7 +596,17 @@ export default function Editor({
       EditorView.lineWrapping,
       history(),
       closeBrackets(),
-      keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...completionKeymap]),
+      keymap.of([
+        ...closeBracketsKeymap,
+        ...defaultKeymap,
+        ...historyKeymap,
+        ...completionKeymap,
+        ...searchKeymap,
+      ]),
+      // Find (and replace) over the notebook, as in a code editor: Ctrl+F or
+      // Cmd+F, the panel over the lines; F3 and Enter step through matches.
+      search({ top: true }),
+      highlightSelectionMatches(),
       language,
       syntaxHighlighting(highlight),
       bracketMatching(),
@@ -546,6 +651,23 @@ export default function Editor({
     };
     // Built once: later values arrive through the effects below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Ctrl+F (Cmd+F) anywhere on the page opens the notebook's search, as in
+  // a code editor, unless the editor took it already or a dialog is open
+  // (whose text the browser's own find then searches).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const current = view.current;
+      if (!current || e.defaultPrevented || e.key.toLowerCase() !== "f") return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      current.focus();
+      openSearchPanel(current);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   // A notebook loaded from elsewhere (another tab, an example, a link) or a

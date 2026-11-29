@@ -354,9 +354,19 @@ export const Notebook = () => {
   }, [opened, source, selected, other, format, inputs, tabs, active]);
 
   // The browser tab names the notebook on screen, as an editor does its file.
+  // Next writes the page's own title back after hydrating, so the head is
+  // watched and the notebook's title put back when it changes.
   const activeTitle = tabs.find((t) => t.id === active)?.title;
   useEffect(() => {
-    if (activeTitle) document.title = `Notebook - ${activeTitle} | RegexSolver`;
+    if (!activeTitle) return;
+    const wanted = `Notebook - ${activeTitle} | RegexSolver`;
+    const apply = () => {
+      if (document.title !== wanted) document.title = wanted;
+    };
+    apply();
+    const observer = new MutationObserver(apply);
+    observer.observe(document.head, { subtree: true, childList: true, characterData: true });
+    return () => observer.disconnect();
   }, [activeTitle]);
 
   // The cursor's line is the selected one, once the engine has run it: a
@@ -515,15 +525,13 @@ export const Notebook = () => {
   // `assert` line reads, and the line it is compared with: Compare's, or the
   // second line the `assert` line reads.
   const subject = line?.name ?? line?.deps[0];
-  const others = valid.filter((l) => l.name !== subject);
+  // TRY works from the line, or, when it has an error, the last line that
+  // runs; the other line is never that same one.
+  const tryFrom = line && !line.error ? subject : valid.at(-1)?.name ?? undefined;
+  const others = valid.filter((l) => l.name !== subject && l.name !== tryFrom);
   const preferred = line && !line.name ? line.deps[1] : other;
   const otherName = (others.find((l) => l.name === preferred) ?? others[0])?.name ?? undefined;
-  const tries = suggestions(
-    valid,
-    source,
-    line && !line.error ? subject : valid.at(-1)?.name ?? undefined,
-    otherName,
-  );
+  const tries = suggestions(valid, source, tryFrom, otherName);
 
   const view: NotebookView | null = subject
     ? {
