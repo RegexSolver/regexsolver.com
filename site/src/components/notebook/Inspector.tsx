@@ -968,11 +968,17 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
           <p className="font-mono text-[0.8125rem] break-all">
             <PatternText pattern={answer.data.value} />
           </p>
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-xs text-muted-foreground">
-            <span className="flex items-center gap-1 text-overlap">
-              <Check aria-hidden className="w-3.5 h-3.5" />
-              the same strings as {line.name}
+          {/* What the conversion guarantees: the pattern is the line's language,
+              exactly (state elimination by construction, a model's proposal
+              checked against the automaton). */}
+          <p className="flex items-start gap-1.5 text-[0.8125rem] text-foreground">
+            <Check aria-hidden className="w-3.5 h-3.5 mt-0.5 shrink-0 text-overlap" />
+            <span>
+              Matches exactly the strings <span className="font-mono text-overlap">{line.name}</span> matches: a
+              regex you can use in its place.
             </span>
+          </p>
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-xs text-muted-foreground">
             <span>{characters(answer.data.value.length)}</span>
             {plain?.data &&
               (plain.data.value.length > answer.data.value.length ? (
