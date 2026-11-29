@@ -28,7 +28,10 @@ and copied into the site's `public/` by `scripts/sync-brand.mjs` (the site's
 `predev`/`prebuild`) — see `brand/README.md` for the regenerate flow.
 - `gen_logo.py` → the lockup/mark SVGs, the favicon rasters, and `src/brand.ts`
 - `gen_og.py` → `brand/og/og-default.png`, the 1200x630 share card, copied to
-  `public/og-image.png` (the `og-docs`/`og-console` variants are unused leftovers)
+  `public/og-image.png`, and `brand/og/og-notebook.png`, the notebook page's card
+  (its headline, and the Routes example's failing check drawn as the editor draws it:
+  keep its lines real notebook output), copied to `public/og-notebook.png` (the
+  `og-docs`/`og-console` variants are unused leftovers)
 Both scripts need a venv + `brand/martian.ttf` + `brand/jetbrains.ttf`, gitignored
 build inputs; the generated SVG/PNG output is committed.
 

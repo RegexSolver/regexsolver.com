@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { JsonLd } from "@/components/JsonLd";
-import { breadcrumb, OG_IMAGE, og, SITE_URL } from "@/lib/seo";
+import { breadcrumb, OG_NOTEBOOK_IMAGE, og, SITE_URL } from "@/lib/seo";
 import { DemoPage } from "@/views/DemoPage";
 
 // The product is RegexSolver Notebook. Breadcrumb / sitelink name. The tab
@@ -20,8 +20,8 @@ export const metadata: Metadata = {
   title: metaTitle,
   description,
   alternates: { canonical: "/demo/" },
-  openGraph: og({ title: shareTitle, description, url: "/demo/" }),
-  twitter: { title: shareTitle, description, images: [OG_IMAGE] },
+  openGraph: { ...og({ title: shareTitle, description, url: "/demo/" }), images: [OG_NOTEBOOK_IMAGE] },
+  twitter: { title: shareTitle, description, images: [OG_NOTEBOOK_IMAGE] },
 };
 
 /* The notebook as an application, for search engines and AI assistants. */

@@ -40,11 +40,13 @@ const LOGO_PNG = { "logo-light.png": "logo-light.png", "logo-dark.png": "logo-da
 // URL in its metadata is a constant. The variants differ only in the eyebrow +
 // domain line (brand/gen_og.py).
 const OG = (variant) => ({ [`og/og-${variant}.png`]: "og-image.png" });
+// The notebook page (/demo/) has a card of its own, at /og-notebook.png.
+const OG_NOTEBOOK = { "og/og-notebook.png": "og-notebook.png" };
 
 // Every brand file the site ships in public/. It renders the lockup inline from
 // ./brand and additionally ships the raster logos.
 const APP_ASSETS = {
-  site: { ...FAVICONS, ...LOGO_SVG, ...LOGO_PNG, ...OG("default") },
+  site: { ...FAVICONS, ...LOGO_SVG, ...LOGO_PNG, ...OG("default"), ...OG_NOTEBOOK },
 };
 
 // predev/prebuild run with cwd = the building app's dir, so sync only that app.

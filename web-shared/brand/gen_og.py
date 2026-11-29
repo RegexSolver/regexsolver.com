@@ -183,13 +183,121 @@ def card(eyebrow, domain):
 </svg>"""
 
 
+# ---- The notebook's card (regexsolver.com/demo/) ----
+# Its own headline, the share title's promise, and in place of the figure a
+# notebook: the Routes example's lines (site/src/lib/examples.ts), its
+# failing check and the string the notebook gives as proof, drawn as the
+# editor draws them. Every line here is real notebook output: keep it so.
+
+RULE = "#DAD7CE"
+FUNC = "#212E88"  # --prism-function: 60% ink A into ink
+PANEL = "#FFFFFF"
+
+NB_HEAD = ["Find the string", "that breaks", "your regex."]
+NB_COL_W = 470.0
+NB_HEAD_SIZE = fit_size(DISPLAY, NB_HEAD, HEAD_TRACK, NB_COL_W, 66)
+NB_HEAD_LEADING = round(NB_HEAD_SIZE * 1.14, 1)
+NB_HEAD_BASELINE_1 = 330.0
+
+PANEL_X, PANEL_Y, PANEL_W, PANEL_H = 588.0, 190.0, 540.0, 236.0
+CODE_SIZE = 17.0
+CODE_X = PANEL_X + 66
+NUM_X = PANEL_X + 26
+CODE_LEADING = 46.0
+CODE_BASELINE_1 = PANEL_Y + 68
+
+# (tokens, mark): a token is (text, colour); the mark is a tick or a cross.
+NB_LINES = [
+    ([("user", INK), (" = ", INK), ("/", MUTED), ("\\/users\\/[^\\/]+", SET_A), ("/", MUTED)], "tick"),
+    ([("me", INK), (" = ", INK), ("/", MUTED), ("\\/users\\/me", SET_A), ("/", MUTED)], "tick"),
+    (
+        [("assert", SET_B), (" me", INK), (".", INK), ("intersection", FUNC), ("(user)", INK),
+         (".", INK), ("is_empty", FUNC), ("()", INK)],
+        "cross",
+    ),
+]
+NB_PROOF = 'me.intersection(user) matches "/users/me".'
+
+
+def line_svg(tokens, x, baseline, size):
+    out = []
+    for text, colour in tokens:
+        out.append(render(MONO, text, size, 0, x, baseline, colour))
+        x += width_of(MONO, text, size, 0)
+    return "\n".join(out)
+
+
+def mark_svg(kind, cx, cy, colour):
+    d = "M -6 0.5 l 4 4 l 8 -9" if kind == "tick" else "M -5 -5 l 10 10 M 5 -5 l -10 10"
+    return (
+        f'  <path d="{d}" transform="translate({cx:.1f} {cy:.1f})" fill="none" '
+        f'stroke="{colour}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>'
+    )
+
+
+def notebook_panel():
+    parts = [
+        f'  <rect x="{PANEL_X}" y="{PANEL_Y}" width="{PANEL_W}" height="{PANEL_H}" rx="10" '
+        f'fill="{PANEL}" stroke="{RULE}" stroke-width="2"/>'
+    ]
+    mark_x = PANEL_X + PANEL_W - 30
+    for i, (tokens, mark) in enumerate(NB_LINES):
+        baseline = CODE_BASELINE_1 + i * CODE_LEADING
+        parts.append(render(MONO, f"0{i + 1}", 15.0, 0, NUM_X, baseline, MUTED))
+        parts.append(line_svg(tokens, CODE_X, baseline, CODE_SIZE))
+        parts.append(mark_svg(mark, mark_x, baseline - 6.5, OVERLAP if mark == "tick" else SET_B))
+    # The proof, under the failing check, as the editor writes it.
+    proof_baseline = CODE_BASELINE_1 + len(NB_LINES) * CODE_LEADING - 4
+    proof_size = 17.0
+    proof_x = mark_x - 18 - width_of(MONO, NB_PROOF, proof_size, 0)
+    parts.append(render(MONO, NB_PROOF, proof_size, 0, proof_x, proof_baseline, SET_B))
+    # A selected-line tint and bar on the failing check, as in the editor.
+    sel_y = CODE_BASELINE_1 + 2 * CODE_LEADING - 30
+    parts.insert(
+        1,
+        f'  <rect x="{PANEL_X + 1}" y="{sel_y:.1f}" width="{PANEL_W - 2}" height="76" fill="#F6F7FD"/>\n'
+        f'  <rect x="{PANEL_X + 1}" y="{sel_y:.1f}" width="3" height="76" fill="{SET_A}"/>',
+    )
+    # The tab bar's tab over the panel: the example's name.
+    parts.append(render(MONO, "Routes", 15.0, 0, PANEL_X + 26, PANEL_Y + 30, INK))
+    parts.append(
+        f'  <rect x="{PANEL_X + 14}" y="{PANEL_Y + 38}" width="{width_of(MONO, "Routes", 15.0, 0) + 24:.1f}" '
+        f'height="2.5" fill="{SET_A}"/>'
+    )
+    parts.append(
+        f'  <line x1="{PANEL_X}" y1="{PANEL_Y + 41}" x2="{PANEL_X + PANEL_W}" y2="{PANEL_Y + 41}" '
+        f'stroke="{RULE}" stroke-width="1.5"/>'
+    )
+    return "\n".join(parts)
+
+
+def notebook_card():
+    head = "\n".join(
+        render(
+            DISPLAY, line, NB_HEAD_SIZE, HEAD_TRACK, PAD_X, NB_HEAD_BASELINE_1 + i * NB_HEAD_LEADING, INK,
+            accent=SET_B if i == len(NB_HEAD) - 1 else None,
+        )
+        for i, line in enumerate(NB_HEAD)
+    )
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="RegexSolver Notebook — find the string that breaks your regex">
+  <rect width="{W}" height="{H}" fill="{PAPER}"/>
+{LOCKUP}
+{render(MONO, "REGEXSOLVER NOTEBOOK", EYEBROW_SIZE, EYEBROW_TRACK, PAD_X, 230.0, MUTED)}
+{head}
+{notebook_panel()}
+{render(MONO, "regexsolver.com/demo", DOMAIN_SIZE, DOMAIN_TRACK, PAD_X, DOMAIN_BASELINE, MUTED)}
+</svg>"""
+
+
 os.makedirs("og", exist_ok=True)
 for name, (eyebrow, domain) in VARIANTS.items():
     with open(f"og/og-{name}.svg", "w") as f:
         f.write(card(eyebrow, domain))
+with open("og/og-notebook.svg", "w") as f:
+    f.write(notebook_card())
 
 print(
-    f"headline size {HEAD_SIZE}px in a {COL_W:.0f}px column; "
-    f"written: {', '.join(f'og/og-{n}.svg' for n in VARIANTS)} — "
+    f"headline size {HEAD_SIZE}px in a {COL_W:.0f}px column, notebook {NB_HEAD_SIZE}px; "
+    f"written: {', '.join(f'og/og-{n}.svg' for n in [*VARIANTS, 'notebook'])} — "
     "now rasterize to PNG and run scripts/sync-brand.mjs (see README.md)"
 )
