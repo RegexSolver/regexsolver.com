@@ -5,7 +5,8 @@ import { Page } from "../components/Page";
 import { Demo } from "../components/Demo";
 import { CustomCodeTabs } from "../components/CustomCodeTabs";
 import { Link } from "../components/ui/Link";
-import { generateLandingSnippet, rustTab } from "../lib/generateCode";
+import { generateLandingSnippet, programTabs } from "../lib/generateCode";
+import { REGEXSOLVER_VERSION } from "../lib/engineVersion";
 import { CRATE_URL, GITHUB_URL, docs } from "../lib/docs";
 
 /* One page, in the manner of a library's home page, in the words of the
@@ -113,7 +114,7 @@ export const LandingPage = () => {
 
       <section className="mt-16">
         <h2 className={h2Class}>Example</h2>
-        <CustomCodeTabs tabs={rustTab(generateLandingSnippet())} />
+        <CustomCodeTabs tabs={programTabs(generateLandingSnippet(), REGEXSOLVER_VERSION)} />
       </section>
 
       <section className="mt-16">

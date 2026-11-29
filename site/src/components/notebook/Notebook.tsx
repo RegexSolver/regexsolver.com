@@ -27,8 +27,7 @@ import {
 import {
   type NotebookView,
   generateNotebookSnippet,
-  notebookTabs,
-  usesModel,
+  programTabs,
 } from "../../lib/generateCode";
 import { REGEXSOLVER_VERSION } from "../../lib/engineVersion";
 import { findModel } from "../../lib/models";
@@ -593,7 +592,7 @@ export const Notebook = () => {
         .
       </p>
       <CustomCodeTabs
-        tabs={notebookTabs(code, REGEXSOLVER_VERSION, usesModel(view))}
+        tabs={programTabs(code, REGEXSOLVER_VERSION)}
         onTabChange={(file) => track("notebook_rust_file", { file })}
         onCopy={(file) => track("notebook_code_copied", { file })}
       />

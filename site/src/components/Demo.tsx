@@ -6,7 +6,7 @@ import { useTypewriter } from "../lib/useTypewriter";
 import {
   type SnippetExample,
   generateFullSnippet,
-  rustTab,
+  programTabs,
 } from "../lib/generateCode";
 import { ArrowLeftRight } from "lucide-react";
 import { CustomCodeTabs } from "./CustomCodeTabs";
@@ -1023,8 +1023,9 @@ export const Demo = ({ syncUrl = false }: { syncUrl?: boolean }) => {
           </summary>
           <div className="mt-3">
             <CustomCodeTabs
-              tabs={rustTab(
+              tabs={programTabs(
                 generateFullSnippet({ operationId: operation }, examplePayload),
+                REGEXSOLVER_VERSION,
               )}
             />
           </div>

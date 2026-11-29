@@ -208,11 +208,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }`;
 }
 
-/* The tabs CustomCodeTabs takes, for a Rust snippet. */
-export const rustTab = (code: string) => [
-  { label: "Rust", value: "rust", language: "rust", code },
-];
-
 /* A notebook line, as the engine reports it: its Rust statement, or the line
    number of a line that does not parse. */
 export type NotebookLine = {
@@ -375,9 +370,11 @@ ${[...declarations, ...body]
 }`;
 }
 
-/* The notebook's program as CustomCodeTabs tabs: main.rs and Cargo.toml. */
-export function notebookTabs(code: string, version: string, model: boolean) {
-  const dependency = model
+/* A program as CustomCodeTabs tabs, main.rs and the Cargo.toml it builds
+   with, the `neural-synthesis-hub` feature on when it loads a model from the
+   Hub: the home page's example and demo, and the notebook's. */
+export function programTabs(code: string, version: string) {
+  const dependency = code.includes("NeuralSynthesizer::from_hub")
     ? `regexsolver = { version = "${version}", features = ["neural-synthesis-hub"] }`
     : `regexsolver = "${version}"`;
   return [
