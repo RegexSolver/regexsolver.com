@@ -117,6 +117,8 @@ export const Notebook = () => {
   const [format, setFormat] = useState(INITIAL.format ?? DEFAULT_FORMAT);
   const [inputs, setInputs] = useState(INITIAL.inputs ?? "");
   const [strings, setStrings] = useState<StringsOptions>(DEFAULT_STRINGS);
+  // Strings and Compare show characters outside printable ASCII as \u{…}.
+  const [hex, setHex] = useState(false);
   const [ops, setOps] = useState<Operation[]>([]);
   // The line the visitor's cursor is on, if they moved it.
   const [cursorLine, setCursorLine] = useState<number | null>(null);
@@ -738,6 +740,11 @@ export const Notebook = () => {
               setSelected(selectionOf(l));
             }}
             cursorNote={cursorNote}
+            hex={hex}
+            onHex={(on) => {
+              setHex(on);
+              track("notebook_hex_toggled", { on });
+            }}
             onTest={(value) => {
               setInputs((i) => {
                 const list = i.split("\n");

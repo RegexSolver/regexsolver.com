@@ -69,6 +69,10 @@ type InspectorProps = {
   onTest: (value: string) => void;
   /* Inspects another line (‹ ›, the lines it reads). */
   onSelect: (line: LineStatus) => void;
+  /* Whether the strings Strings and Compare list show their characters
+     outside printable ASCII as `\u{…}`. */
+  hex: boolean;
+  onHex: (hex: boolean) => void;
   /* Why the cursor's line is not the one inspected, when that may puzzle. */
   cursorNote?: string;
 };
@@ -412,29 +416,60 @@ const Failed = ({ children, retry }: { children: React.ReactNode; retry?: () => 
   </p>
 );
 
-/* A string as the strings it lists show: quoted, so "" and spaces show.
-   With `onTest`, a click adds it to Test. */
+/* `value` between quotes, every character outside printable ASCII written
+   `\u{hex}`, as in a Rust string or a pattern, the escapes muted. */
+const HexQuoted = ({ value }: { value: string }) => {
+  const parts: React.ReactNode[] = [];
+  let plain = "";
+  const flush = () => {
+    if (plain) parts.push(plain);
+    plain = "";
+  };
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    if (code >= 0x20 && code <= 0x7e) {
+      plain += char === '"' || char === "\\" ? `\\${char}` : char;
+      continue;
+    }
+    flush();
+    parts.push(
+      <span key={parts.length} className="opacity-60">
+        {`\\u{${code.toString(16).toUpperCase()}}`}
+      </span>,
+    );
+  }
+  flush();
+  return <>&quot;{parts}&quot;</>;
+};
+
+/* A string as the strings it lists show: quoted, so "" and spaces show, or,
+   with `hex`, its characters outside printable ASCII as `\u{…}`. With
+   `onTest`, a click adds it (as it is) to Test. */
 const Quoted = ({
   value,
   tone,
+  hex = false,
   onTest,
 }: {
   value: string;
   tone: string;
+  hex?: boolean;
   onTest?: (value: string) => void;
-}) =>
-  onTest ? (
+}) => {
+  const text = hex ? <HexQuoted value={value} /> : JSON.stringify(value);
+  return onTest ? (
     <button
       type="button"
       onClick={() => onTest(value)}
       title="Add to Test"
       className={`${tone} whitespace-pre cursor-pointer hover:underline decoration-dotted underline-offset-4`}
     >
-      {JSON.stringify(value)}
+      {text}
     </button>
   ) : (
-    <span className={`${tone} whitespace-pre`}>{JSON.stringify(value)}</span>
+    <span className={`${tone} whitespace-pre`}>{text}</span>
   );
+};
 
 const SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
 
@@ -564,7 +599,7 @@ const fieldClass =
 const modeClass = (on: boolean) =>
   `px-2 py-0.5 cursor-pointer transition-colors ${on ? "bg-(--set-a-05) text-set-a" : "text-muted-foreground hover:text-foreground"}`;
 
-const StringsPart = ({ lineKey, line, source, strings, onStrings, onTest }: PartProps) => {
+const StringsPart = ({ lineKey, line, source, strings, onStrings, onTest, hex, onHex }: PartProps) => {
   // The fields as typed; asked once typing settles.
   const [draft, setDraft] = useState(strings);
   // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -671,6 +706,18 @@ const StringsPart = ({ lineKey, line, source, strings, onStrings, onTest }: Part
               className={`${fieldClass} w-28 text-set-a`}
             />
           </label>
+          <label
+            className="flex items-center gap-1.5 cursor-pointer"
+            title="Show each character outside printable ASCII as \u{hex}, for those a font cannot draw"
+          >
+            <input
+              type="checkbox"
+              checked={hex}
+              onChange={(e) => onHex(e.target.checked)}
+              className="accent-set-a cursor-pointer"
+            />
+            {"show as \\u{…}"}
+          </label>
         </>
       }
     >
@@ -683,7 +730,7 @@ const StringsPart = ({ lineKey, line, source, strings, onStrings, onTest }: Part
       ) : (
         <p className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[0.8125rem]">
           {data.strings.map((s, i) => (
-            <Quoted key={i} value={s} tone="text-overlap" onTest={onTest} />
+            <Quoted key={i} value={s} tone="text-overlap" hex={hex} onTest={onTest} />
           ))}
           {data.strings.length === limit && (
             <button
@@ -826,7 +873,9 @@ const ComparePart = (props: PartProps & { fixed?: boolean }) => {
                 {values.length === 0 ? (
                   <span className="text-muted-foreground">none</span>
                 ) : (
-                  values.map((v, j) => <Quoted key={j} value={v} tone={tone} onTest={props.onTest} />)
+                  values.map((v, j) => (
+                    <Quoted key={j} value={v} tone={tone} hex={props.hex} onTest={props.onTest} />
+                  ))
                 )}
               </dd>
             </div>
