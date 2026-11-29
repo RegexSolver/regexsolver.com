@@ -336,6 +336,9 @@ function useAnalysis<T>(cacheKey: string | null, source: string, request: () => 
   useAnswers();
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // An answer dropped from the cache (it keeps the latest few hundred) while
+  // on screen is asked for again.
+  const missing = !!cacheKey && !peek(cacheKey) && !isRunning(cacheKey);
   useEffect(() => {
     if (!cacheKey || peek(cacheKey) || isRunning(cacheKey)) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -345,7 +348,7 @@ function useAnalysis<T>(cacheKey: string | null, source: string, request: () => 
     );
     // `request` is derived from the same inputs as `cacheKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey, attempt]);
+  }, [cacheKey, attempt, missing]);
   const answer = peek<T>(cacheKey);
   const error = answer?.error ?? unavailable ?? undefined;
   return { data: answer?.data, error, retry: () => setAttempt((n) => n + 1) };

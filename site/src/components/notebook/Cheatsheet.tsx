@@ -44,7 +44,7 @@ const REFUSED: Row[] = [
   ["(?=…)  (?<!…)", "lookaround"],
   ["(?i)", "inline flags"],
   ["\\b", "word boundaries"],
-  ["^  $", "anchors, except at the very start and end"],
+  ["^  $", "anchors, except at the start or end"],
 ];
 
 const Table = ({ title, rows, tone }: { title: string; rows: Row[]; tone: string }) => (

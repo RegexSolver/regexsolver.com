@@ -228,10 +228,19 @@ pub(crate) fn convert(term: Term, format: Option<&str>) -> Result<Response, Fail
             let states = automaton.number_of_states();
             let transitions: usize = automaton.states().map(|s| automaton.out_degree(s)).sum();
             if states > MAX_DRAWN_STATES || transitions > MAX_DRAWN_TRANSITIONS {
+                let size = if states > MAX_DRAWN_STATES {
+                    format!(
+                        "{} states, past {MAX_DRAWN_STATES}",
+                        group_thousands(states)
+                    )
+                } else {
+                    format!(
+                        "{} transitions, past {MAX_DRAWN_TRANSITIONS}",
+                        group_thousands(transitions)
+                    )
+                };
                 return Err(Failure(format!(
-                    "The automaton is too large to draw: it has {} states and {} transitions, and the demo draws up to {MAX_DRAWN_STATES} states and {MAX_DRAWN_TRANSITIONS} transitions. Convert it to a pattern instead.",
-                    group_thousands(states),
-                    group_thousands(transitions),
+                    "The automaton is too large to draw: {size}. Convert it to a pattern instead."
                 )));
             }
             response("dot", automaton.to_dot())
@@ -251,11 +260,11 @@ pub(crate) fn convert(term: Term, format: Option<&str>) -> Result<Response, Fail
 pub(crate) fn describe(err: &EngineError) -> String {
     match err {
         EngineError::OperationTimeOutError => format!(
-            "The operation took too much time: more than {} seconds, the demo's limit. Try smaller bounds, or fewer terms at once.",
+            "The operation took too much time: more than {} seconds, this page's limit. Try smaller bounds or fewer terms.",
             EXECUTION_TIMEOUT_MS / 1000
         ),
         EngineError::AutomatonHasTooManyStates => format!(
-            "The operation built an automaton with too many states: more than {}, the demo's limit. A bounded repeat after `.*`, as in `.*a.{{20}}`, doubles the states with each step once it is complemented or intersected; try smaller bounds.",
+            "The operation built an automaton with too many states: more than {}, this page's limit. A bounded repeat after `.*` (`.*a.{{20}}`) doubles them with each step; try smaller bounds.",
             group_thousands(MAX_NUMBER_OF_STATES)
         ),
         EngineError::UnsupportedRegexFeature(feature) => {
@@ -280,13 +289,13 @@ pub(crate) fn unsupported_hint(message: &str) -> Option<&'static str> {
     // The engine names word boundaries and look-around in one message, which
     // only word boundaries reach: `regex-syntax` refuses look-around first.
     Some(if message.contains("backreference") {
-        " A backreference repeats what a group matched: no finite automaton can remember that, so it is not a regular language, the only kind regexsolver works on."
+        " A backreference repeats what a group matched, which no regular language can do, and regexsolver works on regular languages."
     } else if message.contains("word boundar") {
         " A pattern matches the whole string: spell out the characters around the word instead."
     } else if message.contains("look-around") || message.contains("look-ahead") {
-        " Write the condition as a line of its own and intersect: `a.intersection(/.*[0-9].*/)` keeps the strings of a that hold a digit."
+        " Intersect instead: `a.intersection(/.*[0-9].*/)` keeps the strings of a with a digit."
     } else if message.contains("inline flag") {
-        " Spell out both cases instead of (?i): [aA]."
+        " Spell out both cases: [aA]."
     } else if message.contains("anchor") {
         " Every pattern already matches the whole string: drop the anchor."
     } else {

@@ -31,6 +31,7 @@ import {
   usesModel,
 } from "../../lib/generateCode";
 import { REGEXSOLVER_VERSION } from "../../lib/engineVersion";
+import { findModel } from "../../lib/models";
 import { type Suggestion, applyRename, suggest } from "../../lib/suggestions";
 import { docsAt } from "../../lib/docs";
 import { CustomCodeTabs } from "../CustomCodeTabs";
@@ -38,6 +39,7 @@ import { Link } from "../ui/Link";
 import { capLabel } from "../ui/form";
 import { Cheatsheet } from "./Cheatsheet";
 import type { Mark } from "./Editor";
+import { About } from "./About";
 import { Examples } from "./Examples";
 import { CodeText } from "./PatternText";
 import { TabBar } from "./TabBar";
@@ -192,6 +194,16 @@ export const Notebook = () => {
     track("notebook_tab_closed", { tabs: rest.length });
   };
 
+  /* Shows example `e`: the tab that holds it unedited, or a new one. */
+  const openExample = (e: Example) => {
+    const list = snapshot();
+    const open = list.find((t) => t.example === e.id && t.source === e.source);
+    if (open) show(open.id, list);
+    else openTab(fromExample(e), e.tab, { example: e.id });
+    setExamples(false);
+    track("notebook_example_opened", { example: e.id });
+  };
+
   const renameTab = (id: string, title: string) => {
     const name = title.trim();
     const tab = tabs.find((t) => t.id === id);
@@ -220,7 +232,10 @@ export const Notebook = () => {
     operations().then(setOps, () => {});
     /* The notebook a link carries, if any. */
     const linked = async (params: URLSearchParams, inHash: boolean) => {
-      const format = params.get("format");
+      // A format the select offers, or none (a link may carry anything).
+      const valid = (f: string | null | undefined) =>
+        f && (f === "automaton" || f === "state_elimination" || findModel(f)) ? f : null;
+      const format = valid(params.get("format"));
       const nb = params.get("nb");
       if (nb) {
         try {
@@ -244,7 +259,7 @@ export const Notebook = () => {
         source: legacy.source,
         line: legacy.line,
         other: legacy.other ?? null,
-        format: format ?? legacy.format ?? DEFAULT_FORMAT,
+        format: format ?? valid(legacy.format) ?? DEFAULT_FORMAT,
         inputs: "",
       };
       return { n, title: "Shared", from: "legacy" };
@@ -325,6 +340,31 @@ export const Notebook = () => {
     // `fragment` and `current` read these.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, source, selected, other, format, inputs, tabs, active]);
+
+  // Another window of the notebook saved its tabs: take them, keeping the
+  // notebook on screen here as it is, so neither window undoes the other.
+  const sync = useRef({ snapshot, active });
+  useEffect(() => {
+    sync.current = { snapshot, active };
+  });
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== "notebook-tabs") return;
+      const theirs = loadWorkspace();
+      if (!theirs) return;
+      const { snapshot: ours, active: shown } = sync.current;
+      const mine = ours().find((t) => t.id === shown);
+      const merged = theirs.tabs.some((t) => t.id === shown)
+        ? theirs.tabs.map((t) => (t.id === shown && mine ? mine : t))
+        : mine
+          ? [...theirs.tabs, mine]
+          : theirs.tabs;
+      // The same tabs: nothing to do, and no save to answer the other with.
+      if (JSON.stringify(merged) !== JSON.stringify(ours())) setTabs(merged);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   // The browser tab names the notebook on screen, as an editor does its file.
   // Next writes the page's own title back after hydrating, so the head is
@@ -540,7 +580,7 @@ export const Notebook = () => {
     <div className="flex flex-col gap-3 p-5">
       <p className="text-[0.8125rem] text-muted-foreground">
         The notebook as a program: each <span className="font-mono">assert</span> as an{" "}
-        <span className="font-mono">assert!</span>, then what the inspector shows for{" "}
+        <span className="font-mono">assert!</span> (commented out when it fails), then what the inspector shows for{" "}
         <span className="font-mono">{view.target}</span>. Every answer here comes from this crate,
         compiled to WebAssembly:{" "}
         <Link
@@ -561,9 +601,10 @@ export const Notebook = () => {
   );
 
   return (
-    // ph-no-capture: PostHog's autocapture skips the notebook, whose buttons
-    // and links carry what the visitor typed (strings, lines); its own
-    // `track` events say how it is used.
+    <>
+    {/* ph-no-capture: PostHog's autocapture skips the notebook, whose buttons
+        and links carry what the visitor typed (strings, lines); its own
+        `track` events say how it is used. */}
     <div className="ph-no-capture flex flex-col min-w-0 border-y border-rule lg:h-[calc(100dvh-4rem)]">
       <div
         ref={workspace}
@@ -577,15 +618,7 @@ export const Notebook = () => {
             open={examples}
             onClose={() => setExamples(false)}
             opened={new Set(snapshot().filter((t) => t.example && exampleOf(t.source)?.id === t.example).map((t) => t.example!))}
-            onExample={(e) => {
-              // An example open and unedited is shown; otherwise a new tab.
-              const list = snapshot();
-              const open = list.find((t) => t.example === e.id && t.source === e.source);
-              if (open) show(open.id, list);
-              else openTab(fromExample(e), e.tab, { example: e.id });
-              setExamples(false);
-              track("notebook_example_opened", { example: e.id });
-            }}
+            onExample={openExample}
           />
           <TabBar
             tabs={tabs}
@@ -654,7 +687,7 @@ export const Notebook = () => {
               </p>
             )
           )}
-          {tries.length > 0 && (
+          {opened && tries.length > 0 && (
             <div className="shrink-0 flex flex-wrap items-baseline gap-x-4 gap-y-1 px-5 py-2.5 border-t border-rule font-mono text-[0.8125rem]">
               <span className={capLabel}>TRY</span>
               {tries.map((s) => (
@@ -714,7 +747,11 @@ export const Notebook = () => {
             ↓ Inspecting <span className="font-bold">{line.name ?? `line ${line.line}`}</span>
           </button>
         )}
-        {line ? (
+        {!opened ? (
+          // Before the notebook opens (the static page, its first frame), no
+          // "nothing to inspect" for a notebook about to arrive.
+          <section aria-label="Inspector" />
+        ) : line ? (
           <Inspector
             className="border-t border-rule lg:border-t-0"
             source={source}
@@ -761,18 +798,18 @@ export const Notebook = () => {
           >
             <p className="font-medium text-foreground">Nothing to inspect yet.</p>
             <p>
-              Write a line on the left, a pattern between slashes such as{" "}
-              <span className="font-mono text-set-a">email = /[a-z]+@[a-z]+\.com/</span>, and it is
-              inspected here: what it matches, strings it matches, how it compares with another line.
+              Write a line on the left, such as{" "}
+              <span className="font-mono text-set-a">email = /[a-z]+@[a-z]+\.com/</span>. What it matches
+              shows here.
             </p>
             <p>
-              Or open one of the{" "}
+              Or open an{" "}
               <button
                 type="button"
                 onClick={() => setExamples(true)}
                 className="text-foreground underline underline-offset-4 hover:text-set-a cursor-pointer transition-colors"
               >
-                examples
+                example
               </button>
               .
             </p>
@@ -780,5 +817,7 @@ export const Notebook = () => {
         )}
       </div>
     </div>
+    <About onExample={openExample} />
+    </>
   );
 };

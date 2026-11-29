@@ -219,6 +219,8 @@ export type NotebookLine = {
   line: number;
   name: string | null;
   rust: string | null;
+  /** Its variable in the program (a name Rust keeps is renamed). */
+  rustName?: string | null;
   check?: { passed: boolean; message: string } | null;
 };
 
@@ -256,11 +258,20 @@ export const usesModel = (view: NotebookView) =>
 const COMPARE_EXAMPLES = 5;
 
 /* The notebook as a program: each line's statement (written by the engine;
-   an `assert` line's is an `assert!`, after a comment when it fails), then
-   what the inspector shows about the selected line, part by part. */
+   an `assert` line's is an `assert!`, commented out after why when it fails),
+   then what the inspector shows about the selected line, part by part. */
 export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookView): string {
-  const t = view.target;
+  // The lines' variables: a name Rust keeps (`type`) is renamed (`type_`).
+  const variable = (name: string) => lines.find((l) => l.name === name)?.rustName ?? name;
+  const t = variable(view.target);
   const imports = new Set(["use regexsolver::Term;"]);
+  // The program's own variables, never a variable a line has.
+  const names = new Set(lines.map((l) => l.rustName ?? l.name));
+  const local = (name: string) => {
+    let candidate = name;
+    for (let i = 2; names.has(candidate); i++) candidate = `${name}${i}`;
+    return candidate;
+  };
   const parts: string[][] = [
     [`println!("{:?}", ${t}.cardinality()?);`, `println!("{:?}", ${t}.length());`],
   ];
@@ -290,18 +301,20 @@ export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookVie
     if (maxLength !== null) calls.push(`.with_max_length(${maxLength})`);
     if (charset.trim()) {
       imports.add("use regexsolver::regex::RegularExpression;");
+      const characters = local("charset");
       part.push(
-        `let RegularExpression::Character(charset) = RegularExpression::new(${literal(charset)})? else {`,
+        `let RegularExpression::Character(${characters}) = RegularExpression::new(${literal(charset)})? else {`,
         "    unreachable!(\"a character class\");",
         "};",
       );
-      calls.push(".with_charset(charset)");
+      calls.push(`.with_charset(${characters})`);
     }
     let options = `GenerationOptions::new()${calls.join("")}`;
     if (calls.length > 1) {
-      part.push("let options = GenerationOptions::new()", ...calls.map((c) => `    ${c}`));
+      const bound = local("options");
+      part.push(`let ${bound} = GenerationOptions::new()`, ...calls.map((c) => `    ${c}`));
       part[part.length - 1] += ";";
-      options = "options";
+      options = bound;
     }
     part.push(
       `for s in ${t}.minimize()?.generate_strings(${limit}, 0, ${options})? {`,
@@ -311,7 +324,7 @@ export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookVie
     parts.push(part);
   }
   if (view.other) {
-    const o = view.other;
+    const o = variable(view.other);
     if (![...imports].some((i) => i.includes("GenerationOptions")))
       imports.add("use regexsolver::fast_automaton::GenerationOptions;");
     const examples = (expr: string) =>
@@ -330,22 +343,25 @@ export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookVie
     parts.push(["// Convert", `println!("{}", ${t}.minimize()?.to_automaton()?.to_dot());`]);
   } else if (view.format && usesModel(view)) {
     imports.add("use regexsolver::neural_synthesis::{Device, NeuralSynthesizer};");
+    const synthesizer = local("synthesizer");
     parts.push([
       "// Convert",
-      "let synthesizer = NeuralSynthesizer::from_hub(",
+      `let ${synthesizer} = NeuralSynthesizer::from_hub(`,
       `    "alexvbrdn/${view.format}",`,
       "    Device::best_available(),",
       ")?;",
-      `println!("{}", ${t}.minimize()?.to_pattern_with(&synthesizer)?);`,
+      `println!("{}", ${t}.minimize()?.to_pattern_with(&${synthesizer})?);`,
     ]);
   } else if (view.format) {
     parts.push(["// Convert", `println!("{}", ${t}.minimize()?.to_pattern()?);`]);
   }
+  // A failing check is left in as a comment: as code, it would stop the
+  // program before anything it prints.
   const declarations = lines.flatMap((l) =>
     !l.rust
       ? [`// Line ${l.line} has an error and is left out.`]
       : l.check && !l.check.passed
-        ? [`// Fails: ${l.check.message}`, l.rust]
+        ? [`// Fails: ${l.check.message}`, `// ${l.rust}`]
         : [l.rust],
   );
   const body = parts.flatMap((part) => ["", ...part]);

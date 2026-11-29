@@ -848,6 +848,17 @@ fn is_assertion(line: &str) -> bool {
         })
 }
 
+/// The words Rust keeps for itself (2024 edition, reserved ones included),
+/// and `_` alone: a line may have one for a name, and its variable in the
+/// notebook's Rust program is renamed (`rust_names`).
+const RUST_KEYWORDS: &[&str] = &[
+    "_", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "try", "type",
+    "typeof", "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
 /// The name a line that does not parse is meant to define, if it says.
 fn name_of(line: &str) -> Option<String> {
     let line = line.trim_start();
@@ -856,6 +867,36 @@ fn name_of(line: &str) -> Option<String> {
 }
 
 // ---- Rust ------------------------------------------------------------------
+
+/// The Rust variable of each line whose name Rust keeps (`type` is `type_`),
+/// the others being their own names.
+type RustNames = HashMap<String, String>;
+
+/// A variable for each name among `names` that Rust keeps: the name and `_`,
+/// then a number, never a name a line has.
+fn rust_names<'a>(names: impl Iterator<Item = &'a str> + Clone) -> RustNames {
+    let taken: HashSet<&str> = names.clone().collect();
+    let mut chosen = RustNames::new();
+    for name in names {
+        if !RUST_KEYWORDS.contains(&name) || chosen.contains_key(name) {
+            continue;
+        }
+        let mut candidate = format!("{name}_");
+        for i in 2.. {
+            if !taken.contains(candidate.as_str()) && !chosen.values().any(|v| *v == candidate) {
+                break;
+            }
+            candidate = format!("{name}_{i}");
+        }
+        chosen.insert(name.to_string(), candidate);
+    }
+    chosen
+}
+
+/// The Rust variable of the line `name`.
+fn variable<'a>(names: &'a RustNames, name: &'a str) -> &'a str {
+    names.get(name).map_or(name, String::as_str)
+}
 
 /// `pattern` as a Rust string literal, raw when it has backslashes or quotes.
 fn literal(pattern: &str) -> String {
@@ -872,10 +913,10 @@ fn literal(pattern: &str) -> String {
     }
 }
 
-fn rust_expr(expr: &Expr) -> String {
+fn rust_expr(expr: &Expr, names: &RustNames) -> String {
     match expr {
         Expr::Pattern { pattern, .. } => format!("Term::from_pattern({})?", literal(pattern)),
-        Expr::Ref { name, .. } => name.clone(),
+        Expr::Ref { name, .. } => variable(names, name).to_string(),
         Expr::Call {
             receiver,
             operation,
@@ -884,48 +925,49 @@ fn rust_expr(expr: &Expr) -> String {
         } => {
             let args = match args {
                 Args::Terms(terms) if operation.shape == Shape::One => {
-                    format!("&{}", rust_expr(&terms[0]))
+                    format!("&{}", rust_expr(&terms[0], names))
                 }
                 Args::Terms(_) if operation.shape == Shape::Nothing => String::new(),
                 Args::Terms(terms) => format!(
                     "[{}]",
                     terms
                         .iter()
-                        .map(|t| format!("&{}", rust_expr(t)))
+                        .map(|t| format!("&{}", rust_expr(t, names)))
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
                 Args::Range(min, Some(max)) => format!("{min}..={max}"),
                 Args::Range(min, None) => format!("{min}.."),
             };
-            format!("{}.{}({args})?", rust_expr(receiver), operation.name)
+            format!("{}.{}({args})?", rust_expr(receiver, names), operation.name)
         }
     }
 }
 
 /// The check as a Rust statement: `assert!(a.subset(&b)?);`.
-fn rust_assertion(assertion: &Assertion) -> String {
+fn rust_assertion(assertion: &Assertion, names: &RustNames) -> String {
     let arg = match &assertion.arg {
         CheckArg::Nothing => String::new(),
-        CheckArg::Term(term) => format!("&{}", rust_expr(term)),
+        CheckArg::Term(term) => format!("&{}", rust_expr(term, names)),
         CheckArg::Text(text) => format!("{text:?}"),
     };
     format!(
         "assert!({}{}.{}({arg})?);",
         if assertion.negated { "!" } else { "" },
-        rust_expr(&assertion.subject),
+        rust_expr(&assertion.subject, names),
         assertion.check.name,
     )
 }
 
 /// The line as a Rust statement, in the README's idiom.
-fn rust_statement(line: &Line) -> String {
+fn rust_statement(line: &Line, names: &RustNames) -> String {
+    let own = variable(names, &line.name);
     match &line.expr {
         Expr::Pattern { pattern, .. } => {
-            format!("let {}: Term = {}.parse()?;", line.name, literal(pattern))
+            format!("let {own}: Term = {}.parse()?;", literal(pattern))
         }
-        Expr::Ref { name, .. } => format!("let {} = {name}.clone();", line.name),
-        call => format!("let {} = {};", line.name, rust_expr(call)),
+        Expr::Ref { name, .. } => format!("let {own} = {}.clone();", variable(names, name)),
+        call => format!("let {own} = {};", rust_expr(call, names)),
     }
 }
 
@@ -1007,6 +1049,7 @@ struct Entry {
 struct Notebook {
     entries: Vec<Entry>,
     terms: HashMap<usize, Result<Term, LineError>>,
+    rust_names: RustNames,
 }
 
 impl Notebook {
@@ -1086,9 +1129,11 @@ impl Notebook {
             }
             entries.push(entry);
         }
+        let rust_names = rust_names(entries.iter().filter_map(|e| e.name.as_deref()));
         Notebook {
             entries,
             terms: HashMap::new(),
+            rust_names,
         }
     }
 
@@ -1473,6 +1518,9 @@ struct LineStatus {
     deps: Vec<String>,
     /// The line as a Rust statement.
     rust: Option<String>,
+    /// The line's variable in the Rust program: its name, or, for a name
+    /// Rust keeps, the one it is renamed to (`type_`).
+    rust_name: Option<String>,
     length: Option<(Option<u32>, Option<u32>)>,
     error: Option<StatusError>,
     /// An `assert` line's answer.
@@ -1608,7 +1656,11 @@ fn status(notebook: &mut Notebook) -> Vec<LineStatus> {
                     name: None,
                     key: None,
                     deps: entry.deps.clone(),
-                    rust: entry.assertion.as_ref().map(rust_assertion),
+                    rust: entry
+                        .assertion
+                        .as_ref()
+                        .map(|a| rust_assertion(a, &notebook.rust_names)),
+                    rust_name: None,
                     length: None,
                     error: error.map(|e| StatusError {
                         message: e.message,
@@ -1630,7 +1682,14 @@ fn status(notebook: &mut Notebook) -> Vec<LineStatus> {
                 name: entry.name.clone(),
                 key: entry.key.map(|k| format!("{k:016x}")),
                 deps: entry.deps.clone(),
-                rust: entry.line.as_ref().map(rust_statement),
+                rust: entry
+                    .line
+                    .as_ref()
+                    .map(|l| rust_statement(l, &notebook.rust_names)),
+                rust_name: entry
+                    .name
+                    .as_deref()
+                    .map(|n| variable(&notebook.rust_names, n).to_string()),
                 length: result.as_ref().ok().map(Term::length),
                 error,
                 check: None,
@@ -1939,13 +1998,33 @@ diff = before.symmetric_difference(after)"#;
             panic!("a 512-state automaton is drawn");
         };
         assert!(
-            message.starts_with("The automaton is too large to draw: it has 512 states"),
+            message.starts_with("The automaton is too large to draw: 512 states, past 64."),
             "{message}"
         );
         assert!(
             message.ends_with("Convert it to a pattern instead."),
             "{message}"
         );
+    }
+
+    #[test]
+    fn rust_keywords_are_renamed_in_rust() {
+        let renamed = lines(
+            "type = /x/\nmatch = type.union(/y/)\n_ = match.complement()\nassert _.is_finite()",
+        );
+        assert!(renamed.iter().all(|l| l["error"].is_null()), "{renamed:?}");
+        assert_eq!("let type_: Term = \"x\".parse()?;", renamed[0]["rust"]);
+        assert_eq!("type_", renamed[0]["rustName"]);
+        assert_eq!(
+            "let match_ = type_.union([&Term::from_pattern(\"y\")?])?;",
+            renamed[1]["rust"]
+        );
+        assert_eq!("let __ = match_.complement()?;", renamed[2]["rust"]);
+        assert_eq!("assert!(__.is_finite()?);", renamed[3]["rust"]);
+        // A renamed variable never takes a name a line has.
+        let taken = lines("type = /x/\ntype_ = /y/");
+        assert_eq!("let type_2: Term = \"x\".parse()?;", taken[0]["rust"]);
+        assert_eq!("type_", taken[1]["rustName"]);
     }
 
     #[test]

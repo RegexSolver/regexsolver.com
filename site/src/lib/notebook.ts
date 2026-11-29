@@ -19,6 +19,9 @@ export type LineStatus = {
   key: string | null;
   deps: string[];
   rust: string | null;
+  /* The line's variable in the Rust program: its name, or the one a name
+     Rust keeps is renamed to (`type` is `type_`). */
+  rustName: string | null;
   length: [number | null, number | null] | null;
   error: { message: string; from: number; to: number } | null;
   check: { passed: boolean; message: string } | null;
@@ -95,6 +98,14 @@ export function useStatus(source: string) {
 type Answer = { data?: unknown; error?: string };
 
 const answers = new Map<string, Answer>();
+/* How many answers are kept, the oldest dropped first: a long session of
+   edits would otherwise keep every answer it ever asked for. */
+const ANSWERS_KEPT = 400;
+
+function keep(cacheKey: string, answer: Answer) {
+  answers.set(cacheKey, answer);
+  while (answers.size > ANSWERS_KEPT) answers.delete(answers.keys().next().value!);
+}
 const running = new Map<string, Promise<void>>();
 const listeners = new Set<() => void>();
 let version = 0;
@@ -145,11 +156,11 @@ export function analyze(cacheKey: string, request: object, model?: Model): Promi
   const run = notebook(request, model)
     .then(
       (data) => {
-        answers.set(cacheKey, { data });
+        keep(cacheKey, { data });
       },
       (err: Error) => {
         if (!(err instanceof EngineUnavailableError))
-          answers.set(cacheKey, { error: err.message });
+          keep(cacheKey, { error: err.message });
         else throw err;
       },
     )
@@ -179,13 +190,36 @@ export async function encodeSource(source: string): Promise<string> {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+/* The most a link's notebook may inflate to: a few thousand lines. A link
+   crafted to inflate further (a deflate bomb) would fill the tab's memory. */
+const MAX_SOURCE_BYTES = 1_000_000;
+
 export async function decodeSource(encoded: string): Promise<string> {
   const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
   const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-  const stream = new Blob([bytes])
+  const reader = new Blob([bytes])
     .stream()
-    .pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Response(stream).text();
+    .pipeThrough(new DecompressionStream("deflate-raw"))
+    .getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_SOURCE_BYTES) {
+      await reader.cancel();
+      throw new Error("This notebook is too large.");
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, at);
+    at += chunk.length;
+  }
+  return new TextDecoder().decode(all);
 }
 
 /* ---- The notebooks the browser keeps ---- */
