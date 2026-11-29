@@ -816,7 +816,7 @@ export const Notebook = () => {
         )}
       </div>
     </div>
-    <About onExample={openExample} />
+    <About />
     </>
   );
 };
