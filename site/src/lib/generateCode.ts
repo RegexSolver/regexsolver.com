@@ -215,16 +215,29 @@ export const rustTab = (code: string) => [
 
 /* A notebook line, as the engine reports it: its Rust statement, or the line
    number of a line that does not parse. */
-export type NotebookLine = { line: number; name: string | null; rust: string | null };
+export type NotebookLine = {
+  line: number;
+  name: string | null;
+  rust: string | null;
+  check?: { passed: boolean; message: string } | null;
+};
 
 /* What the notebook's inspector shows: the program prints the same. */
 export type NotebookView = {
   target: string;
   /** Test's strings. */
   inputs?: string[];
-  /** Strings' options: how many, the length range and the characters (one
-      character class, empty for any). */
-  strings?: { limit: number; minLength: number; maxLength: number | null; charset: string };
+  /** Strings' options: how many, the length range, the characters (one
+      character class, empty for any), and the order: shuffled by `seed`
+      (`random`) or shortest first. */
+  strings?: {
+    limit: number;
+    minLength: number;
+    maxLength: number | null;
+    charset: string;
+    order: "random" | "shortest";
+    seed: number;
+  };
   /** Compare's other line. */
   other?: string;
   /** Convert's format: "automaton", "state_elimination" or a model name. */
@@ -242,8 +255,9 @@ export const usesModel = (view: NotebookView) =>
    wasm/src/notebook.rs). */
 const COMPARE_EXAMPLES = 5;
 
-/* The notebook as a program: each line's statement (written by the engine),
-   then what the inspector shows about the selected line, part by part. */
+/* The notebook as a program: each line's statement (written by the engine;
+   an `assert` line's is an `assert!`, after a comment when it fails), then
+   what the inspector shows about the selected line, part by part. */
 export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookView): string {
   const t = view.target;
   const imports = new Set(["use regexsolver::Term;"]);
@@ -257,12 +271,23 @@ export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookVie
       ...inputs.map((s) => `println!("{}", ${t}.is_match(${JSON.stringify(s)})?);`),
     ]);
   if (view.strings) {
-    const { limit, minLength, maxLength, charset } = view.strings;
-    imports.add("use regexsolver::fast_automaton::GenerationOptions;");
+    const { limit, minLength, maxLength, charset, order, seed } = view.strings;
     const part = ["// Strings"];
-    let options = "GenerationOptions::new()";
-    if (minLength > 0) options += `.with_min_length(${minLength})`;
-    if (maxLength !== null) options += `.with_max_length(${maxLength})`;
+    // The options' calls after GenerationOptions::new(): inline when there
+    // are none or one, bound to `options` one per line otherwise.
+    const calls: string[] = [];
+    if (order === "random") {
+      imports.add("use regexsolver::fast_automaton::{CharacterOrder, GenerationOptions, PathOrder};");
+      calls.push(
+        ".with_paths(PathOrder::Shuffled)",
+        ".with_characters(CharacterOrder::Shuffled)",
+        `.with_seed(${seed})`,
+      );
+    } else {
+      imports.add("use regexsolver::fast_automaton::GenerationOptions;");
+    }
+    if (minLength > 0) calls.push(`.with_min_length(${minLength})`);
+    if (maxLength !== null) calls.push(`.with_max_length(${maxLength})`);
     if (charset.trim()) {
       imports.add("use regexsolver::regex::RegularExpression;");
       part.push(
@@ -270,7 +295,13 @@ export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookVie
         "    unreachable!(\"a character class\");",
         "};",
       );
-      options += ".with_charset(charset)";
+      calls.push(".with_charset(charset)");
+    }
+    let options = `GenerationOptions::new()${calls.join("")}`;
+    if (calls.length > 1) {
+      part.push("let options = GenerationOptions::new()", ...calls.map((c) => `    ${c}`));
+      part[part.length - 1] += ";";
+      options = "options";
     }
     part.push(
       `for s in ${t}.minimize()?.generate_strings(${limit}, 0, ${options})? {`,
@@ -281,7 +312,8 @@ export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookVie
   }
   if (view.other) {
     const o = view.other;
-    imports.add("use regexsolver::fast_automaton::GenerationOptions;");
+    if (![...imports].some((i) => i.includes("GenerationOptions")))
+      imports.add("use regexsolver::fast_automaton::GenerationOptions;");
     const examples = (expr: string) =>
       `println!("{:?}", ${expr}.generate_strings(${COMPARE_EXAMPLES}, 0, GenerationOptions::new())?);`;
     parts.push([
@@ -309,8 +341,12 @@ export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookVie
   } else if (view.format) {
     parts.push(["// Convert", `println!("{}", ${t}.minimize()?.to_pattern()?);`]);
   }
-  const declarations = lines.map(
-    (l) => l.rust ?? `// Line ${l.line} has an error and is left out.`,
+  const declarations = lines.flatMap((l) =>
+    !l.rust
+      ? [`// Line ${l.line} has an error and is left out.`]
+      : l.check && !l.check.passed
+        ? [`// Fails: ${l.check.message}`, l.rust]
+        : [l.rust],
   );
   const body = parts.flatMap((part) => ["", ...part]);
   return `${[...imports].join("\n")}

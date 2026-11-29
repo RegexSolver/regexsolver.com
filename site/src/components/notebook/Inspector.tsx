@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronDown } from "lucide-react";
-import posthog, { analyticsEnabled } from "../../lib/posthog";
+import { Check, ChevronDown, Dices } from "lucide-react";
+import posthog, { analyticsEnabled, track } from "../../lib/posthog";
 import {
   type ModelProgress,
+  CancelledError,
   cachedModels,
+  cancel,
   errorKind,
   onModelProgress,
 } from "../../lib/engine";
@@ -25,16 +27,21 @@ import {
 import { DotGraph } from "../DotGraph";
 import { Dialog } from "../ui/Dialog";
 import { capLabel } from "../ui/form";
+import { PatternText } from "./PatternText";
 import { Venn } from "./Venn";
 
 /* What Strings lists: strings of a length within `minLength`–`maxLength`
    (no upper bound when null) made of the characters of `charset`, one
-   character class (empty: any character); `limit` grows with "more". */
+   character class (empty: any character); `limit` grows with "more".
+   `random` strings are picked by `seed` (the engine's shuffled order, a new
+   seed for a new draw); `shortest` lists them shortest first, in order. */
 export type StringsOptions = {
   limit: number;
   minLength: number;
   maxLength: number | null;
   charset: string;
+  order: "random" | "shortest";
+  seed: number;
 };
 
 /* How many strings Strings lists, and how many more each "more" adds. */
@@ -58,6 +65,8 @@ type InspectorProps = {
   strings: StringsOptions;
   onStrings: (options: StringsOptions) => void;
   onAddLine: (line: string) => void;
+  /* Adds a string to Test. */
+  onTest: (value: string) => void;
 };
 
 /* The selected line, all at once and in plain text: what it matches in short,
@@ -136,56 +145,149 @@ const Part = ({
 
 type PartProps = InspectorProps & { lineKey: string };
 
-/* The answer to `request` under `cacheKey`, asked for when first shown. */
+/* The answer to `request` under `cacheKey`, asked for when first shown. One
+   the visitor stopped is asked again when they say so (`retry`). */
 function useAnalysis<T>(cacheKey: string | null, source: string, request: () => object) {
   useAnswers();
   const [unavailable, setUnavailable] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!cacheKey || peek(cacheKey) || isRunning(cacheKey)) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setUnavailable(null);
-    analyze(cacheKey, { source, ...request() }).catch((err: Error) => setUnavailable(err.message));
+    analyze(cacheKey, { source, ...request() }).catch((err: Error) =>
+      setUnavailable(err instanceof CancelledError ? STOPPED : err.message),
+    );
     // `request` is derived from the same inputs as `cacheKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey]);
+  }, [cacheKey, attempt]);
   const answer = peek<T>(cacheKey);
-  return { data: answer?.data, error: answer?.error ?? unavailable ?? undefined };
+  const error = answer?.error ?? unavailable ?? undefined;
+  return { data: answer?.data, error, retry: () => setAttempt((n) => n + 1) };
 }
 
-const Computing = () => (
-  <span className="font-mono text-[0.8125rem] text-muted-foreground flex items-center gap-2">
-    computing
-    <span className="inline-block w-[0.45em] h-[1em] bg-overlap animate-pulse" aria-hidden />
-  </span>
+const STOPPED = "Stopped.";
+
+/* Seconds since `active` turned true, counted while it stays true. */
+export function useElapsed(active: boolean) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSeconds(0);
+    if (!active) return;
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 250);
+    return () => clearInterval(timer);
+  }, [active]);
+  return seconds;
+}
+
+/* After this long, a computation offers to stop. */
+export const CANCEL_AFTER_S = 2;
+
+/* STOP: terminates the engine, and every operation under way with it. */
+export const StopButton = ({ section }: { section: string }) => (
+  <button
+    type="button"
+    onClick={() => {
+      cancel();
+      track("notebook_cancelled", { section });
+    }}
+    className={`${capLabel} cursor-pointer hover:text-foreground transition-colors`}
+  >
+    STOP
+  </button>
 );
 
-const Failed = ({ children }: { children: React.ReactNode }) => (
-  <p className="font-mono text-[0.8125rem] text-set-b break-words">{children}</p>
+const Computing = ({ section }: { section: string }) => {
+  const seconds = useElapsed(true);
+  return (
+    <span className="font-mono text-[0.8125rem] text-muted-foreground flex items-center gap-2">
+      computing
+      <span className="inline-block w-[0.45em] h-[1em] bg-overlap animate-pulse" aria-hidden />
+      {seconds >= CANCEL_AFTER_S && (
+        <>
+          <span className="tabular-nums">{seconds} s</span>
+          <StopButton section={section} />
+        </>
+      )}
+    </span>
+  );
+};
+
+/* An error; one the visitor stopped offers to start again. */
+const Failed = ({ children, retry }: { children: React.ReactNode; retry?: () => void }) => (
+  <p className="font-mono text-[0.8125rem] text-set-b break-words">
+    {children}
+    {retry && children === STOPPED && (
+      <button
+        type="button"
+        onClick={retry}
+        className={`${capLabel} ml-3 cursor-pointer hover:text-foreground transition-colors`}
+      >
+        RUN AGAIN
+      </button>
+    )}
+  </p>
 );
 
-/* A string as the strings it lists show: quoted, so "" and spaces show. */
-const Quoted = ({ value, tone }: { value: string; tone: string }) => (
-  <span className={`${tone} whitespace-pre`}>{JSON.stringify(value)}</span>
-);
+/* A string as the strings it lists show: quoted, so "" and spaces show.
+   With `onTest`, a click adds it to Test. */
+const Quoted = ({
+  value,
+  tone,
+  onTest,
+}: {
+  value: string;
+  tone: string;
+  onTest?: (value: string) => void;
+}) =>
+  onTest ? (
+    <button
+      type="button"
+      onClick={() => onTest(value)}
+      title="Add to Test"
+      className={`${tone} whitespace-pre cursor-pointer hover:underline decoration-dotted underline-offset-4`}
+    >
+      {JSON.stringify(value)}
+    </button>
+  ) : (
+    <span className={`${tone} whitespace-pre`}>{JSON.stringify(value)}</span>
+  );
+
+const SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+
+/* A count too large for an integer, from its base-10 logarithm:
+   "6.0 × 10⁹". */
+export const powerOfTen = (log10: number) => {
+  let exponent = Math.floor(log10);
+  let mantissa = Math.round(10 ** (log10 - exponent) * 10) / 10;
+  if (mantissa >= 10) {
+    mantissa = 1;
+    exponent++;
+  }
+  const power = String(exponent).replace(/\d/g, (d) => SUPERSCRIPT[Number(d)]);
+  return `${mantissa.toFixed(1)} × 10${power}`;
+};
 
 export const lengthText = ([min, max]: [number | null, number | null]) =>
   min === null ? "none" : max === null ? `${min} – ∞` : min === max ? String(min) : `${min} – ${max}`;
 
 /* How many strings, how long: one line under the name. */
 const Summary = ({ lineKey, line, source }: PartProps) => {
-  const { data, error } = useAnalysis<Facts>(analysisKey("facts", lineKey), source, () => ({
+  const { data, error, retry } = useAnalysis<Facts>(analysisKey("facts", lineKey), source, () => ({
     target: line.name,
     analysis: { kind: "facts" },
   }));
-  if (error) return <Failed>{error}</Failed>;
-  if (!data) return <Computing />;
+  if (error) return <Failed retry={retry}>{error}</Failed>;
+  if (!data) return <Computing section="summary" />;
   const c = data.cardinality;
   const count =
     c.kind === "integer"
       ? `${c.value.toLocaleString("en-US")} ${c.value === 1 ? "string" : "strings"}`
       : c.kind === "infinite"
         ? "an infinite number of strings"
-        : "a lot of strings";
+        : `about ${powerOfTen(c.log10)} strings`;
   return (
     <p className="font-mono text-[0.8125rem] text-muted-foreground">
       {data.empty ? (
@@ -227,7 +329,7 @@ const Tick = ({ ok }: { ok: boolean }) => (
 const MatchPart = ({ lineKey, line, source, inputs, onInputs }: PartProps) => {
   const asked = useSettled(inputs);
   const list = asked.split("\n");
-  const { data, error } = useAnalysis<{ results: boolean[] }>(
+  const { data, error, retry } = useAnalysis<{ results: boolean[] }>(
     analysisKey("match", lineKey, asked),
     source,
     () => ({ target: line.name, analysis: { kind: "match", inputs: list } }),
@@ -261,7 +363,7 @@ const MatchPart = ({ lineKey, line, source, inputs, onInputs }: PartProps) => {
           ))}
         </div>
       </div>
-      {error && <Failed>{error}</Failed>}
+      {error && <Failed retry={retry}>{error}</Failed>}
     </Part>
   );
 };
@@ -270,7 +372,11 @@ const MatchPart = ({ lineKey, line, source, inputs, onInputs }: PartProps) => {
 const fieldClass =
   "h-6 bg-transparent border-b border-rule focus:border-set-a focus:outline-none font-mono text-xs text-foreground text-center placeholder:text-muted-foreground";
 
-const StringsPart = ({ lineKey, line, source, strings, onStrings }: PartProps) => {
+/* A word that switches a part's mode, underlined when it is the one on. */
+const modeClass = (on: boolean) =>
+  `cursor-pointer transition-colors ${on ? "text-foreground underline underline-offset-4" : "hover:text-foreground"}`;
+
+const StringsPart = ({ lineKey, line, source, strings, onStrings, onTest }: PartProps) => {
   // The fields as typed; asked once typing settles.
   const [draft, setDraft] = useState(strings);
   // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -281,11 +387,23 @@ const StringsPart = ({ lineKey, line, source, strings, onStrings }: PartProps) =
     // Only a settled draft is applied.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settled]);
-  const { limit, minLength, maxLength, charset } = strings;
-  const key = analysisKey("strings", lineKey, `${limit}:${minLength}:${maxLength}:${charset}`);
-  const { data, error } = useAnalysis<{ strings: string[] }>(key, source, () => ({
+  const { limit, minLength, maxLength, charset, order, seed } = strings;
+  const random = order === "random";
+  const key = analysisKey(
+    "strings",
+    lineKey,
+    `${limit}:${minLength}:${maxLength}:${charset}:${random ? seed : "shortest"}`,
+  );
+  const { data, error, retry } = useAnalysis<{ strings: string[] }>(key, source, () => ({
     target: line.name,
-    analysis: { kind: "strings", limit, minLength, maxLength: maxLength ?? undefined, charset },
+    analysis: {
+      kind: "strings",
+      limit,
+      minLength,
+      maxLength: maxLength ?? undefined,
+      charset,
+      ...(random && { pathOrder: "shuffled", characterOrder: "shuffled", seed }),
+    },
   }));
   const number = (value: string, fallback: number | null) => {
     const n = parseInt(value, 10);
@@ -293,7 +411,41 @@ const StringsPart = ({ lineKey, line, source, strings, onStrings }: PartProps) =
   };
   return (
     <Part
-      label="STRINGS"
+      label={
+        <>
+          STRINGS
+          <span className="flex items-center gap-2 font-mono text-xs normal-case tracking-normal font-normal">
+            <button
+              type="button"
+              onClick={() => onStrings({ ...strings, order: "random", limit: STRINGS_PAGE })}
+              className={modeClass(random)}
+            >
+              random
+            </button>
+            <button
+              type="button"
+              onClick={() => onStrings({ ...strings, order: "shortest", limit: STRINGS_PAGE })}
+              className={modeClass(!random)}
+            >
+              shortest
+            </button>
+            {random && (
+              <button
+                type="button"
+                onClick={() => {
+                  onStrings({ ...strings, seed: seed + 1, limit: STRINGS_PAGE });
+                  track("notebook_strings_shuffled");
+                }}
+                aria-label="Draw other strings"
+                title="Draw other strings"
+                className="p-0.5 cursor-pointer text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <Dices aria-hidden className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </span>
+        </>
+      }
       aside={
         <span className="flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
           <label className="flex items-center gap-1.5">
@@ -330,15 +482,15 @@ const StringsPart = ({ lineKey, line, source, strings, onStrings }: PartProps) =
       }
     >
       {error ? (
-        <Failed>{error}</Failed>
+        <Failed retry={retry}>{error}</Failed>
       ) : !data ? (
-        <Computing />
+        <Computing section="strings" />
       ) : data.strings.length === 0 ? (
         <p className="font-mono text-[0.8125rem] text-muted-foreground">no string within these bounds</p>
       ) : (
         <p className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[0.8125rem]">
           {data.strings.map((s, i) => (
-            <Quoted key={i} value={s} tone="text-overlap" />
+            <Quoted key={i} value={s} tone="text-overlap" onTest={onTest} />
           ))}
           {data.strings.length === limit && (
             <button
@@ -354,6 +506,8 @@ const StringsPart = ({ lineKey, line, source, strings, onStrings }: PartProps) =
     </Part>
   );
 };
+
+const characters = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "character" : "characters"}`;
 
 /* The lines Compare can take: every other line that runs. */
 const candidatesOf = ({ lines, line }: InspectorProps) =>
@@ -391,7 +545,7 @@ const ComparePart = (props: PartProps) => {
   const { lineKey, line, source } = props;
   const candidates = candidatesOf(props);
   const chosen = candidates.find((l) => l.name === props.other) ?? candidates[0];
-  const { data, error } = useAnalysis<Comparison>(
+  const { data, error, retry } = useAnalysis<Comparison>(
     chosen ? analysisKey("compare", lineKey, chosen.key!) : null,
     source,
     () => ({ target: line.name, analysis: { kind: "compare", other: chosen!.name } }),
@@ -441,9 +595,9 @@ const ComparePart = (props: PartProps) => {
       }
     >
       {error ? (
-        <Failed>{error}</Failed>
+        <Failed retry={retry}>{error}</Failed>
       ) : !data ? (
-        <Computing />
+        <Computing section="compare" />
       ) : (
         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 font-mono text-[0.8125rem]">
           {rows.map(([label, values, tone], i) => (
@@ -453,7 +607,7 @@ const ComparePart = (props: PartProps) => {
                 {values.length === 0 ? (
                   <span className="text-muted-foreground">none</span>
                 ) : (
-                  values.map((v, j) => <Quoted key={j} value={v} tone={tone} />)
+                  values.map((v, j) => <Quoted key={j} value={v} tone={tone} onTest={props.onTest} />)
                 )}
               </dd>
             </div>
@@ -495,8 +649,22 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
             result?.error ? { kind: errorKind(result.error), section: "convert" } : { format, cached: wasCached },
           );
       })
-      .catch((err: Error) => setUnavailable(err.message));
+      .catch((err: Error) => setUnavailable(err instanceof CancelledError ? STOPPED : err.message));
   };
+
+  // Beside a model's pattern, the one state elimination writes, to compare.
+  const plainKey = analysisKey("convert", lineKey, "state_elimination");
+  const plain = model && answer?.data?.type === "regex" ? peek<Conversion>(plainKey) : undefined;
+  useEffect(() => {
+    if (!model || answer?.data?.type !== "regex" || peek(plainKey) || isRunning(plainKey)) return;
+    analyze(plainKey, {
+      source,
+      target: line.name,
+      analysis: { kind: "convert", format: "state_elimination" },
+    }).catch(() => {});
+    // `plainKey` follows the line; the model's answer starts it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plainKey, answer?.data, model]);
 
   const taken = new Set(lines.map((l) => l.name));
   let newName = `${line.name}_pattern`;
@@ -546,7 +714,7 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
       }
     >
       {answer?.error || unavailable ? (
-        <Failed>{answer?.error ?? unavailable}</Failed>
+        <Failed retry={run}>{answer?.error ?? unavailable}</Failed>
       ) : busy ? (
         download && model && download.model === model.name ? (
           <span className="font-mono text-[0.8125rem] text-muted-foreground flex items-center gap-3 flex-wrap">
@@ -559,7 +727,7 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
             </span>
           </span>
         ) : (
-          <Computing />
+          <Computing section="convert" />
         )
       ) : answer?.data?.type === "dot" ? (
         <div className="font-mono text-[0.8125rem] flex flex-wrap items-baseline gap-3">
@@ -575,7 +743,27 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
           </Dialog>
         </div>
       ) : answer?.data ? (
-        <p className="font-mono text-[0.8125rem] text-overlap break-all">{answer.data.value}</p>
+        <div className="flex flex-col gap-1.5">
+          <p className="font-mono text-[0.8125rem] break-all">
+            <PatternText pattern={answer.data.value} />
+          </p>
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-xs text-muted-foreground">
+            <span className="flex items-center gap-1 text-overlap">
+              <Check aria-hidden className="w-3.5 h-3.5" />
+              the same strings as {line.name}
+            </span>
+            <span>{characters(answer.data.value.length)}</span>
+            {plain?.data &&
+              (plain.data.value.length > answer.data.value.length ? (
+                <span className="text-overlap">
+                  {Math.round((1 - answer.data.value.length / plain.data.value.length) * 100)}% shorter than by
+                  state elimination ({plain.data.value.length.toLocaleString("en-US")})
+                </span>
+              ) : (
+                <span>by state elimination: {characters(plain.data.value.length)}</span>
+              ))}
+          </p>
+        </div>
       ) : (
         <p className="text-[0.8125rem] text-muted-foreground">
           {model && !cached.has(model.name)

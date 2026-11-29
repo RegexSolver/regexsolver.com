@@ -1,6 +1,6 @@
 //! The notebook demo's engine: parses a notebook (one term per line:
-//! `name = /pattern/` or `name = other.operation(…)`), runs it, and answers
-//! the page's analyses of a line.
+//! `name = /pattern/` or `name = other.operation(…)`, or a check:
+//! `assert a.subset(b)`), runs it, and answers the page's analyses of a line.
 //!
 //! Every request carries the whole notebook. The page may terminate the worker
 //! at any time (`site/src/lib/engine.ts`), so nothing lives only here: the
@@ -9,22 +9,22 @@
 //! rebuilding them.
 //!
 //! The grammar, the operations and the Rust each line becomes all live here,
-//! so an operation added to [`OPERATIONS`] reaches the page's autocomplete,
-//! the notebook and its Rust program at once.
+//! so an operation added to [`OPERATIONS`] (or a check added to [`CHECKS`])
+//! reaches the page's autocomplete, the notebook and its Rust program at once.
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, VecDeque, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     ops::Bound,
 };
 
-use regexsolver::{Term, cardinality::Cardinality, error::EngineError};
+use regexsolver::{Term, cardinality::Cardinality, error::EngineError, fast_automaton::State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
-use crate::{Failure, convert, describe, generation_options, profile};
+use crate::{Failure, convert, describe, generation_options, profile, unsupported_hint};
 
 /// How many strings Compare gives of each part: in the target only, in both,
 /// in the other only.
@@ -134,20 +134,89 @@ fn apply(
     }
 }
 
-/// The operations, for the page's autocomplete: `[{name, args, doc, docs}]`,
-/// `docs` being the method's page on docs.rs, relative to the crate.
+/// What a check takes between its parentheses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CheckShape {
+    /// `()`
+    Nothing,
+    /// `(b)`
+    Term,
+    /// `("text")`
+    Text,
+}
+
+/// A [`Term`] method that answers yes or no: an `assert` line calls one.
+#[derive(Debug, PartialEq, Eq)]
+struct Check {
+    name: &'static str,
+    shape: CheckShape,
+    doc: &'static str,
+}
+
+/// The checks an `assert` line can make, in the order autocomplete lists them.
+const CHECKS: &[Check] = &[
+    Check {
+        name: "equivalent",
+        shape: CheckShape::Term,
+        doc: "matches exactly the strings b matches",
+    },
+    Check {
+        name: "subset",
+        shape: CheckShape::Term,
+        doc: "every string it matches, b matches",
+    },
+    Check {
+        name: "is_empty",
+        shape: CheckShape::Nothing,
+        doc: "matches no string",
+    },
+    Check {
+        name: "is_total",
+        shape: CheckShape::Nothing,
+        doc: "matches every string",
+    },
+    Check {
+        name: "is_finite",
+        shape: CheckShape::Nothing,
+        doc: "matches a finite number of strings",
+    },
+    Check {
+        name: "is_match",
+        shape: CheckShape::Text,
+        doc: "matches the string",
+    },
+];
+
+/// The operations, then the checks, for the page's autocomplete:
+/// `[{name, kind, args, doc, docs}]`, `kind` being `operation` or `check`,
+/// `docs` the method's page on docs.rs, relative to the crate.
 #[wasm_bindgen]
 pub fn operations() -> String {
+    let docs = |name: &str| format!("enum.Term.html#method.{name}");
     let list: Vec<Value> = OPERATIONS
         .iter()
         .map(|op| {
             json!({
                 "name": op.name,
+                "kind": "operation",
                 "args": op.shape.signature(),
                 "doc": op.doc,
-                "docs": format!("enum.Term.html#method.{}", op.name),
+                "docs": docs(op.name),
             })
         })
+        .chain(CHECKS.iter().map(|check| {
+            json!({
+                "name": check.name,
+                "kind": "check",
+                "args": match check.shape {
+                    CheckShape::Nothing => "()",
+                    CheckShape::Term => "(b)",
+                    CheckShape::Text => "(\"text\")",
+                },
+                "doc": check.doc,
+                "docs": docs(check.name),
+            })
+        }))
         .collect();
     serde_json::to_string(&list).expect("operations serialize")
 }
@@ -157,6 +226,8 @@ pub fn operations() -> String {
 // A line is `name = expr`. An expression is a pattern between slashes
 // (`/[a-z]+/`, `\/` for a slash), the name of a line above, or either followed
 // by operations: `a.union(b, c).difference(/x/)`, `a.repeat(2, 3)`.
+// A line can be a check instead: `assert expr.check(…)`, `!` before the
+// expression for its opposite; `is_match` takes a string, `"…"`.
 // `#` starts a comment.
 
 /// Byte offsets in a line.
@@ -168,6 +239,8 @@ enum Tok {
     /// The pattern, and where each of its bytes is in the line.
     Pattern(String, Vec<usize>),
     Int(u32),
+    /// A `"…"` string, its escapes read.
+    Text(String),
     Punct(char),
 }
 
@@ -227,8 +300,17 @@ fn lex(line: &str) -> Result<Vec<Token>, ParseError> {
             i += len;
             continue;
         }
+        if c == '"' {
+            let (text, end) = lex_text(line, i)?;
+            tokens.push(Token {
+                tok: Tok::Text(text),
+                span: (i, end),
+            });
+            i = end;
+            continue;
+        }
         let message = match c {
-            '=' | '.' | '(' | ')' | ',' => {
+            '=' | '.' | '(' | ')' | ',' | '!' => {
                 tokens.push(Token {
                     tok: Tok::Punct(c),
                     span: one,
@@ -236,7 +318,7 @@ fn lex(line: &str) -> Result<Vec<Token>, ParseError> {
                 i += 1;
                 continue;
             }
-            '"' | '\'' => "Write a pattern between slashes: /…/.".to_string(),
+            '\'' => "Write a pattern between slashes: /…/.".to_string(),
             '&' => "No `&` here: write `a.union(b)`.".to_string(),
             '[' | ']' => "No brackets here: list the terms, as in `a.union(b, c)`.".to_string(),
             c => format!("Unexpected `{c}`."),
@@ -279,6 +361,32 @@ fn lex_pattern(line: &str, start: usize) -> Result<(String, Vec<usize>, usize), 
     }
     Err((
         "This pattern is never closed: end it with /.".into(),
+        (start, line.len()),
+    ))
+}
+
+/// A `"…"` string starting at `start`: its text, with `\"`, `\\`, `\n`, `\t`
+/// and `\r` read, and the offset after it.
+fn lex_text(line: &str, start: usize) -> Result<(String, usize), ParseError> {
+    let mut text = String::new();
+    let mut chars = line[start + 1..]
+        .char_indices()
+        .map(|(k, ch)| (start + 1 + k, ch));
+    while let Some((k, ch)) = chars.next() {
+        match ch {
+            '"' => return Ok((text, k + 1)),
+            '\\' => match chars.next() {
+                Some((_, 'n')) => text.push('\n'),
+                Some((_, 't')) => text.push('\t'),
+                Some((_, 'r')) => text.push('\r'),
+                Some((_, next)) => text.push(next),
+                None => text.push('\\'),
+            },
+            ch => text.push(ch),
+        }
+    }
+    Err((
+        "This string is never closed: end it with \".".into(),
         (start, line.len()),
     ))
 }
@@ -345,10 +453,44 @@ struct Line {
     expr: Expr,
 }
 
+/// What a check takes.
+#[derive(Debug, Clone)]
+enum CheckArg {
+    Nothing,
+    Term(Expr),
+    Text(String),
+}
+
+/// An `assert` line, parsed: `assert !subject.check(arg)`.
+#[derive(Debug, Clone)]
+struct Assertion {
+    negated: bool,
+    subject: Expr,
+    check: &'static Check,
+    arg: CheckArg,
+    /// The subject and the argument as written, for the messages.
+    subject_text: String,
+    arg_text: String,
+    span: Span,
+}
+
+impl Assertion {
+    /// The lines this check reads, each once, in reading order.
+    fn refs<'a>(&'a self, out: &mut Vec<(&'a str, Span)>) {
+        self.subject.refs(out);
+        if let CheckArg::Term(term) = &self.arg {
+            term.refs(out);
+        }
+    }
+}
+
 struct Parser<'a> {
+    line: &'a str,
     tokens: &'a [Token],
     pos: usize,
     end: usize,
+    /// On an `assert` line, where a method may be a check too.
+    asserting: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -410,9 +552,7 @@ impl<'a> Parser<'a> {
             (String::new(), (0, 0))
         };
         let expr = self.expr()?;
-        if self.pos < self.tokens.len() {
-            return Err(("Expected the end of the line.".into(), self.here()));
-        }
+        self.end_of_line()?;
         Ok(Line {
             name,
             name_span,
@@ -420,13 +560,110 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Nothing left on the line: a check there belongs on an `assert` line.
+    fn end_of_line(&mut self) -> Result<(), ParseError> {
+        if self.pos >= self.tokens.len() {
+            return Ok(());
+        }
+        if let (Some(Tok::Punct('.')), Some(Tok::Ident(method))) =
+            (self.peek(), self.tokens.get(self.pos + 1).map(|t| &t.tok))
+            && CHECKS.iter().any(|c| c.name == method)
+        {
+            let args = match CHECKS.iter().find(|c| c.name == method).map(|c| c.shape) {
+                Some(CheckShape::Term) => "b",
+                Some(CheckShape::Text) => "\"…\"",
+                _ => "",
+            };
+            return Err((
+                format!(
+                    "`{method}` is a check, not an operation: write `assert a.{method}({args})`."
+                ),
+                self.tokens[self.pos + 1].span,
+            ));
+        }
+        Err(("Expected the end of the line.".into(), self.here()))
+    }
+
+    /// `assert !expr.check(arg)`, `assert` already read.
+    fn assertion(&mut self) -> Result<Assertion, ParseError> {
+        let start = self.tokens[self.pos - 1].span.0;
+        let negated = self.eat('!');
+        let subject = self.expr()?;
+        let subject_span = subject.span();
+        if !self.eat('.') {
+            return Err((
+                "Expected a check: `.equivalent(b)`, `.subset(b)`, `.is_empty()`, `.is_total()`, `.is_finite()` or `.is_match(\"…\")`.".into(),
+                self.here(),
+            ));
+        }
+        let (method, method_span) = self.ident("a check after `.`")?;
+        let Some(check) = CHECKS.iter().find(|c| c.name == method) else {
+            return Err((format!("A term has no check `{method}`."), method_span));
+        };
+        self.expect('(', &format!("`(` after `{method}`"))?;
+        let arg_start = self.here().0;
+        let arg = match check.shape {
+            CheckShape::Nothing => CheckArg::Nothing,
+            CheckShape::Term => {
+                if self.peek() == Some(&Tok::Punct(')')) {
+                    return Err((
+                        format!("`{method}` needs a term: {method}(b)."),
+                        self.here(),
+                    ));
+                }
+                CheckArg::Term(self.expr()?)
+            }
+            CheckShape::Text => match self.peek() {
+                Some(Tok::Text(text)) => {
+                    self.pos += 1;
+                    CheckArg::Text(text.clone())
+                }
+                _ => {
+                    return Err((
+                        format!("`{method}` takes a string: {method}(\"…\")."),
+                        self.here(),
+                    ));
+                }
+            },
+        };
+        let arg_end = if matches!(arg, CheckArg::Nothing) {
+            arg_start
+        } else {
+            self.last_end()
+        };
+        self.expect(')', &format!("`)` to close `{method}(`"))?;
+        let span = (start, self.last_end());
+        self.end_of_line()?;
+        Ok(Assertion {
+            negated,
+            subject,
+            check,
+            arg,
+            subject_text: self.line[subject_span.0..subject_span.1].into(),
+            arg_text: self.line[arg_start..arg_end].into(),
+            span,
+        })
+    }
+
     fn expr(&mut self) -> Result<Expr, ParseError> {
         let mut expr = self.atom()?;
         while self.eat('.') {
             let start = expr.span().0;
+            // A check ends the expression: the line goes on with it.
+            if let Some(Tok::Ident(method)) = self.peek()
+                && CHECKS.iter().any(|c| c.name == method)
+            {
+                self.pos -= 1;
+                break;
+            }
             let (method, method_span) = self.ident("an operation after `.`")?;
             let Some(operation) = OPERATIONS.iter().find(|op| op.name == method) else {
-                return Err((format!("A term has no operation `{method}`."), method_span));
+                let what = if self.asserting {
+                    "operation or check"
+                } else {
+                    "operation"
+                };
+                return Err((format!("A term has no {what} `{method}`."), method_span));
             };
             self.expect('(', &format!("`(` after `{method}`"))?;
             let args = self.args(operation)?;
@@ -459,6 +696,10 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            Some(Tok::Text(_)) => Err((
+                "Write a pattern between slashes: /…/.".into(),
+                (span.0, span.0 + 1),
+            )),
             Some(Tok::Punct('(')) => {
                 self.pos += 1;
                 let expr = self.expr()?;
@@ -553,6 +794,7 @@ enum Parsed {
     /// Empty, or a comment.
     Blank,
     Line(Line),
+    Assert(Assertion),
     Error {
         name: Option<String>,
         error: ParseError,
@@ -573,10 +815,20 @@ fn parse_line(line: &str) -> Parsed {
         return Parsed::Blank;
     }
     let mut parser = Parser {
+        line,
         tokens: &tokens,
         pos: 0,
         end: line.len(),
+        asserting: false,
     };
+    if is_assertion(line) {
+        parser.pos = 1;
+        parser.asserting = true;
+        return match parser.assertion() {
+            Ok(assertion) => Parsed::Assert(assertion),
+            Err(error) => Parsed::Error { name: None, error },
+        };
+    }
     match parser.line() {
         Ok(line) => Parsed::Line(line),
         Err(error) => Parsed::Error {
@@ -584,6 +836,16 @@ fn parse_line(line: &str) -> Parsed {
             error,
         },
     }
+}
+
+/// Whether `line` is an `assert` line (a line named `assert` is not).
+fn is_assertion(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("assert")
+        .is_some_and(|rest| {
+            !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                && !rest.trim_start().starts_with('=')
+        })
 }
 
 /// The name a line that does not parse is meant to define, if it says.
@@ -639,6 +901,21 @@ fn rust_expr(expr: &Expr) -> String {
             format!("{}.{}({args})?", rust_expr(receiver), operation.name)
         }
     }
+}
+
+/// The check as a Rust statement: `assert!(a.subset(&b)?);`.
+fn rust_assertion(assertion: &Assertion) -> String {
+    let arg = match &assertion.arg {
+        CheckArg::Nothing => String::new(),
+        CheckArg::Term(term) => format!("&{}", rust_expr(term)),
+        CheckArg::Text(text) => format!("{text:?}"),
+    };
+    format!(
+        "assert!({}{}.{}({arg})?);",
+        if assertion.negated { "!" } else { "" },
+        rust_expr(&assertion.subject),
+        assertion.check.name,
+    )
 }
 
 /// The line as a Rust statement, in the README's idiom.
@@ -712,13 +989,14 @@ struct LineError {
     span: Span,
 }
 
-/// A source line that defines a term.
+/// A source line that defines a term, or checks one (`assertion`).
 struct Entry {
     /// 1-based.
     number: usize,
     source: String,
     name: Option<String>,
     line: Option<Line>,
+    assertion: Option<Assertion>,
     key: Option<u64>,
     deps: Vec<String>,
     /// A parse or name error, found before running anything.
@@ -744,12 +1022,26 @@ impl Notebook {
                 source: text.into(),
                 name: None,
                 line: None,
+                assertion: None,
                 key: None,
                 deps: vec![],
                 error: None,
             };
             match parse_line(text) {
                 Parsed::Blank => continue,
+                Parsed::Error { name: None, error } if is_assertion(text) => {
+                    entry.error = Some(LineError {
+                        message: error.0,
+                        span: error.1,
+                    });
+                }
+                Parsed::Assert(assertion) => {
+                    let mut refs = vec![];
+                    assertion.refs(&mut refs);
+                    entry.deps = refs.iter().map(|(n, _)| n.to_string()).collect();
+                    entry.error = missing(&refs, &defined, &keys);
+                    entry.assertion = Some(assertion);
+                }
                 Parsed::Error { name, error } => {
                     let name = name.unwrap_or_else(|| unnamed(number));
                     // Lines that read it say it has an error, not that it is
@@ -777,20 +1069,8 @@ impl Notebook {
                             ),
                             span: line.name_span,
                         });
-                    } else if let Some((name, span)) =
-                        refs.iter().find(|(n, _)| !defined.contains_key(*n))
-                    {
-                        entry.error = Some(LineError {
-                            message: format!("`{name}` is not defined above."),
-                            span: *span,
-                        });
-                    } else if let Some((name, span)) =
-                        refs.iter().find(|(n, _)| !keys.contains_key(*n))
-                    {
-                        entry.error = Some(LineError {
-                            message: format!("`{name}` has an error."),
-                            span: *span,
-                        });
+                    } else if let Some(error) = missing(&refs, &defined, &keys) {
+                        entry.error = Some(error);
                     } else {
                         let mut h = DefaultHasher::new();
                         hash_expr(&line.expr, &keys, &mut h);
@@ -810,6 +1090,47 @@ impl Notebook {
             entries,
             terms: HashMap::new(),
         }
+    }
+
+    /// The terms of the lines line `index` reads, by name.
+    fn deps(&mut self, index: usize) -> Result<HashMap<String, Term>, LineError> {
+        let mut deps = HashMap::new();
+        for name in self.entries[index].deps.clone() {
+            let dep = self.index_of(&name).expect("checked when parsing");
+            if let Ok(term) = self.term(dep) {
+                deps.insert(name, term);
+                continue;
+            }
+            let entry = &self.entries[index];
+            let mut refs = vec![];
+            if let Some(line) = &entry.line {
+                line.expr.refs(&mut refs);
+            } else if let Some(assertion) = &entry.assertion {
+                assertion.refs(&mut refs);
+            }
+            let span = refs
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or((0, 0), |(_, s)| *s);
+            return Err(LineError {
+                message: format!("`{name}` has an error."),
+                span,
+            });
+        }
+        Ok(deps)
+    }
+
+    /// Whether the `assert` line `index` holds, and why.
+    fn check(&mut self, index: usize) -> Result<Checked, LineError> {
+        if let Some(error) = &self.entries[index].error {
+            return Err(error.clone());
+        }
+        let deps = self.deps(index)?;
+        let assertion = self.entries[index]
+            .assertion
+            .clone()
+            .expect("an assert line");
+        profile().run(|| run_check(&assertion, &deps))
     }
 
     fn index_of(&self, name: &str) -> Option<usize> {
@@ -834,36 +1155,16 @@ impl Notebook {
         if let Some(error) = &entry.error {
             return Err(error.clone());
         }
-        let key = entry.key.expect("a line without an error has a key");
+        let Some(key) = entry.key else {
+            return Err(LineError {
+                message: "An `assert` line is a check, not a term.".into(),
+                span: (0, entry.source.len()),
+            });
+        };
         if let Some(term) = cached(key) {
             return Ok(term);
         }
-        let mut deps = HashMap::new();
-        for name in entry.deps.clone() {
-            let dep = self.index_of(&name).expect("checked when parsing");
-            let span = self.entries[index]
-                .line
-                .as_ref()
-                .map(|line| {
-                    let mut refs = vec![];
-                    line.expr.refs(&mut refs);
-                    refs.iter()
-                        .find(|(n, _)| *n == name)
-                        .map_or((0, 0), |(_, s)| *s)
-                })
-                .unwrap_or_default();
-            match self.term(dep) {
-                Ok(term) => {
-                    deps.insert(name, term);
-                }
-                Err(_) => {
-                    return Err(LineError {
-                        message: format!("`{name}` has an error."),
-                        span,
-                    });
-                }
-            }
-        }
+        let deps = self.deps(index)?;
         let expr = self.entries[index]
             .line
             .as_ref()
@@ -882,6 +1183,147 @@ impl Notebook {
             .ok_or_else(|| Failure(format!("The notebook has no line `{name}`.")))?;
         self.term(index).map_err(|e| Failure(e.message))
     }
+}
+
+/// Why a line cannot run yet: the first line it reads that is not defined
+/// above, or that has an error.
+fn missing(
+    refs: &[(&str, Span)],
+    defined: &HashMap<String, usize>,
+    keys: &HashMap<String, u64>,
+) -> Option<LineError> {
+    if let Some((name, span)) = refs.iter().find(|(n, _)| !defined.contains_key(*n)) {
+        return Some(LineError {
+            message: format!("`{name}` is not defined above."),
+            span: *span,
+        });
+    }
+    refs.iter()
+        .find(|(n, _)| !keys.contains_key(*n))
+        .map(|(name, span)| LineError {
+            message: format!("`{name}` has an error."),
+            span: *span,
+        })
+}
+
+/// An `assert` line's answer: whether it holds, and the fact that decides
+/// it, with a string as proof where one exists.
+#[derive(Serialize)]
+struct Checked {
+    passed: bool,
+    message: String,
+}
+
+fn run_check(assertion: &Assertion, deps: &HashMap<String, Term>) -> Result<Checked, LineError> {
+    let subject = eval(&assertion.subject, deps)?;
+    let other = match &assertion.arg {
+        CheckArg::Term(term) => Some(eval(term, deps)?),
+        _ => None,
+    };
+    let s = &assertion.subject_text;
+    let o = &assertion.arg_text;
+    let decide = || -> Result<(bool, String), EngineError> {
+        let example = |t: Term| -> Result<Option<String>, EngineError> {
+            Ok(t.generate_strings(1, 0, generation_options(None, None))?
+                .into_iter()
+                .next())
+        };
+        Ok(match (assertion.check.name, &other, &assertion.arg) {
+            ("equivalent", Some(other), _) => {
+                if let Some(x) = example(subject.difference(other)?)? {
+                    (false, format!("{x:?} is in {s}, not in {o}."))
+                } else if let Some(x) = example(other.difference(&subject)?)? {
+                    (false, format!("{x:?} is in {o}, not in {s}."))
+                } else {
+                    (true, format!("{s} and {o} match the same strings."))
+                }
+            }
+            ("subset", Some(other), _) => match example(subject.difference(other)?)? {
+                Some(x) => (false, format!("{x:?} is in {s}, not in {o}.")),
+                None => (true, format!("Every string {s} matches, {o} matches.")),
+            },
+            ("is_empty", ..) => match example(subject.clone())? {
+                Some(x) => (false, format!("{s} matches {x:?}.")),
+                None => (true, format!("{s} matches no string.")),
+            },
+            ("is_total", ..) => match example(subject.complement()?)? {
+                Some(x) => (false, format!("{s} does not match {x:?}.")),
+                None => (true, format!("{s} matches every string.")),
+            },
+            ("is_finite", ..) => match subject.is_finite()? {
+                true => (true, format!("{s} matches a finite number of strings.")),
+                false => (false, format!("{s} matches strings of any length.")),
+            },
+            ("is_match", _, CheckArg::Text(text)) => match subject.is_match(text)? {
+                true => (true, format!("{s} matches {text:?}.")),
+                false => (false, format!("{s} does not match {text:?}.")),
+            },
+            (name, ..) => unreachable!("`{name}` is in CHECKS but not decided"),
+        })
+    };
+    let (holds, message) = decide().map_err(|err| LineError {
+        message: describe(&err),
+        span: assertion.span,
+    })?;
+    Ok(Checked {
+        passed: holds != assertion.negated,
+        message,
+    })
+}
+
+/// The base-10 logarithm of how many strings `term`, a finite language,
+/// matches: the count its cardinality gives up on, when it outgrows `u32`.
+/// Counted on the minimal automaton, in logarithms so that no count
+/// overflows: a state's count is one if it accepts, plus, for each
+/// transition, the transition's characters times the next state's count.
+fn log10_count(term: &Term) -> Result<f64, EngineError> {
+    let automaton = term.minimize()?.to_automaton()?.into_owned();
+    let spanning_set = automaton.spanning_set();
+    // log10(10^a + 10^b + …), without leaving the logarithms.
+    let sum = |logs: &[f64]| {
+        let max = logs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if max == f64::NEG_INFINITY {
+            return max;
+        }
+        max + logs
+            .iter()
+            .map(|l| 10f64.powf(l - max))
+            .sum::<f64>()
+            .log10()
+    };
+    let mut counts: HashMap<State, f64> = HashMap::new();
+    // States being counted: one seen again is on a cycle, which in a finite
+    // language reaches no accepting state, so it adds nothing.
+    let mut open: HashSet<State> = HashSet::new();
+    let start = automaton.start_state();
+    let mut stack = vec![(start, false)];
+    while let Some((state, children_done)) = stack.pop() {
+        if children_done {
+            let mut logs = vec![];
+            if automaton.is_accepted(state) {
+                logs.push(0.0);
+            }
+            for (condition, to) in automaton.transitions_from_vec(state) {
+                let next = counts.get(&to).copied().unwrap_or(f64::NEG_INFINITY);
+                if next > f64::NEG_INFINITY {
+                    logs.push(f64::from(condition.cardinality(spanning_set)?).log10() + next);
+                }
+            }
+            counts.insert(state, sum(&logs));
+            open.remove(&state);
+            continue;
+        }
+        if counts.contains_key(&state) || !open.insert(state) {
+            continue;
+        }
+        stack.push((state, true));
+        for (_, to) in automaton.transitions_from_vec(state) {
+            if !counts.contains_key(&to) && !open.contains(&to) {
+                stack.push((to, false));
+            }
+        }
+    }
+    Ok(counts[&start])
 }
 
 /// The characters of `class`, one character class (`[a-z0-9]`, `\\d`, `.`),
@@ -924,7 +1366,12 @@ fn syntax_error(pattern: &str, offsets: &[usize]) -> Option<LineError> {
     let mut chars = kind.chars();
     let first = chars.next().map(|c| c.to_uppercase().collect::<String>());
     Some(LineError {
-        message: format!("{}{}.", first.unwrap_or_default(), chars.as_str()),
+        message: format!(
+            "{}{}.{}",
+            first.unwrap_or_default(),
+            chars.as_str(),
+            unsupported_hint(&kind).unwrap_or_default()
+        ),
         span: (from, at(span.end.offset).max(from + 1)),
     })
 }
@@ -1000,6 +1447,8 @@ enum Analysis {
         /// One character class, `[a-z0-9]`: the characters the strings may
         /// use.
         charset: Option<String>,
+        /// Picks the order shuffled paths or characters come in.
+        seed: Option<u64>,
     },
     Match {
         inputs: Vec<String>,
@@ -1026,6 +1475,8 @@ struct LineStatus {
     rust: Option<String>,
     length: Option<(Option<u32>, Option<u32>)>,
     error: Option<StatusError>,
+    /// An `assert` line's answer.
+    check: Option<Checked>,
 }
 
 #[derive(Serialize)]
@@ -1072,7 +1523,9 @@ fn answer(request: Request) -> Result<Value, Failure> {
                 let cardinality = match minimal.cardinality()? {
                     Cardinality::Integer(n) => json!({ "kind": "integer", "value": n }),
                     Cardinality::Infinite => json!({ "kind": "infinite" }),
-                    Cardinality::BigInteger => json!({ "kind": "bigInteger" }),
+                    Cardinality::BigInteger => {
+                        json!({ "kind": "bigInteger", "log10": log10_count(&minimal)? })
+                    }
                 };
                 json!({
                     "cardinality": cardinality,
@@ -1090,10 +1543,12 @@ fn answer(request: Request) -> Result<Value, Failure> {
                 min_length,
                 max_length,
                 charset,
+                seed,
             } => {
                 let mut options =
                     generation_options(path_order.as_deref(), character_order.as_deref())
-                        .with_min_length(min_length.unwrap_or(0));
+                        .with_min_length(min_length.unwrap_or(0))
+                        .with_seed(seed.unwrap_or(0));
                 if let Some(max) = max_length {
                     options = options.with_max_length(max);
                 }
@@ -1140,6 +1595,29 @@ fn answer(request: Request) -> Result<Value, Failure> {
 fn status(notebook: &mut Notebook) -> Vec<LineStatus> {
     (0..notebook.entries.len())
         .map(|index| {
+            if notebook.entries[index].assertion.is_some() || notebook.entries[index].name.is_none()
+            {
+                let result = notebook.check(index);
+                let entry = &notebook.entries[index];
+                let (check, error) = match result {
+                    Ok(check) => (Some(check), None),
+                    Err(e) => (None, Some(e)),
+                };
+                return LineStatus {
+                    line: entry.number,
+                    name: None,
+                    key: None,
+                    deps: entry.deps.clone(),
+                    rust: entry.assertion.as_ref().map(rust_assertion),
+                    length: None,
+                    error: error.map(|e| StatusError {
+                        message: e.message,
+                        from: utf16(&entry.source, e.span.0),
+                        to: utf16(&entry.source, e.span.1),
+                    }),
+                    check,
+                };
+            }
             let result = notebook.term(index);
             let entry = &notebook.entries[index];
             let error = result.as_ref().err().map(|e| StatusError {
@@ -1155,6 +1633,7 @@ fn status(notebook: &mut Notebook) -> Vec<LineStatus> {
                 rust: entry.line.as_ref().map(rust_statement),
                 length: result.as_ref().ok().map(Term::length),
                 error,
+                check: None,
             }
         })
         .collect()
@@ -1351,7 +1830,7 @@ diff = before.symmetric_difference(after)"#;
         assert_eq!(json!([6, 6]), facts["length"]);
         assert_eq!(true, facts["finite"]);
         let facts = ask(EMAIL, Some("short"), json!({ "kind": "facts" }));
-        assert_eq!(json!({ "kind": "bigInteger" }), facts["cardinality"]);
+        assert_eq!("bigInteger", facts["cardinality"]["kind"]);
         let facts = ask(EMAIL, Some("email"), json!({ "kind": "facts" }));
         assert_eq!(json!({ "kind": "infinite" }), facts["cardinality"]);
     }
@@ -1444,9 +1923,176 @@ diff = before.symmetric_difference(after)"#;
     }
 
     #[test]
-    fn operations_list_every_operation() {
+    fn operations_list_every_operation_then_every_check() {
         let list: Vec<Value> = serde_json::from_str(&operations()).unwrap();
-        assert_eq!(OPERATIONS.len(), list.len());
+        assert_eq!(OPERATIONS.len() + CHECKS.len(), list.len());
         assert_eq!("enum.Term.html#method.union", list[0]["docs"]);
+        assert_eq!("operation", list[0]["kind"]);
+        assert_eq!("check", list[OPERATIONS.len()]["kind"]);
+        assert_eq!("(\"text\")", list.last().unwrap()["args"]);
+    }
+
+    fn check(source: &str, line: usize) -> (bool, String) {
+        let lines = lines(source);
+        let c = &lines[line]["check"];
+        assert!(
+            !c.is_null(),
+            "line {line} of {source:?} has no check: {:?}",
+            lines[line]
+        );
+        (
+            c["passed"].as_bool().unwrap(),
+            c["message"].as_str().unwrap().into(),
+        )
+    }
+
+    #[test]
+    fn assertions_say_why() {
+        let source = format!(
+            "{REFACTOR}\nassert before.equivalent(after)\nassert before.subset(after)\nassert !after.subset(before)"
+        );
+        assert_eq!(
+            (false, "\"1٠\" is in after, not in before.".into()),
+            check(&source, 3)
+        );
+        assert_eq!(
+            (true, "Every string before matches, after matches.".into()),
+            check(&source, 4)
+        );
+        // The opposite holds for the same reason.
+        assert_eq!(
+            (true, "\"1٠\" is in after, not in before.".into()),
+            check(&source, 5)
+        );
+        let lines = lines(&source);
+        assert!(lines[3]["name"].is_null());
+        assert!(lines[3]["key"].is_null());
+        assert_eq!(json!(["before", "after"]), lines[3]["deps"]);
+        assert_eq!("assert!(before.equivalent(&after)?);", lines[3]["rust"]);
+        assert_eq!("assert!(!after.subset(&before)?);", lines[5]["rust"]);
+    }
+
+    #[test]
+    fn every_check() {
+        let source = r#"a = /[0-9]+/
+assert a.is_match("042")
+assert a.is_match("x")
+assert a.intersection(/[a-z]+/).is_empty()
+assert a.is_empty()
+assert /.*/.is_total()
+assert a.is_total()
+assert a.repeat(1, 2).is_finite()
+assert a.is_finite()"#;
+        assert_eq!((true, r#"a matches "042"."#.into()), check(source, 1));
+        assert_eq!((false, r#"a does not match "x"."#.into()), check(source, 2));
+        assert_eq!(
+            (true, "a.intersection(/[a-z]+/) matches no string.".into()),
+            check(source, 3)
+        );
+        assert_eq!((false, r#"a matches "0"."#.into()), check(source, 4));
+        assert_eq!(
+            (true, "/.*/ matches every string.".into()),
+            check(source, 5)
+        );
+        assert_eq!((false, r#"a does not match ""."#.into()), check(source, 6));
+        assert_eq!(false, check(source, 7).0);
+        assert_eq!(
+            (false, "a matches strings of any length.".into()),
+            check(source, 8)
+        );
+        let lines = lines(source);
+        assert_eq!(r#"assert!(a.is_match("042")?);"#, lines[1]["rust"]);
+        assert_eq!(
+            r#"assert!(a.intersection([&Term::from_pattern("[a-z]+")?])?.is_empty()?);"#,
+            lines[3]["rust"]
+        );
+    }
+
+    #[test]
+    fn assertion_errors() {
+        assert_eq!(
+            (
+                "`is_empty` is a check, not an operation: write `assert a.is_empty()`.".into(),
+                6,
+                14
+            ),
+            error("a = /x/\nb = a.is_empty()", 1)
+        );
+        assert_eq!(
+            ("`nope` is not defined above.".into(), 7, 11),
+            error("assert nope.is_empty()", 0)
+        );
+        assert_eq!(
+            ("A term has no operation or check `unite`.".into(), 9, 14),
+            error("a = /x/\nassert a.unite(a)", 1)
+        );
+        assert_eq!(
+            (
+                r#"`is_match` takes a string: is_match("…")."#.into(),
+                18,
+                21
+            ),
+            error("a = /x/\nassert a.is_match(/x/)", 1)
+        );
+        assert_eq!(
+            (
+                r#"This string is never closed: end it with "."#.into(),
+                18,
+                21
+            ),
+            error("a = /x/\nassert a.is_match(\"x)", 1)
+        );
+        // A broken check is no line the inspector can select.
+        assert!(lines("assert a.union(")[0]["name"].is_null());
+        // A line named `assert` is a line.
+        assert_eq!("assert", lines("assert = /x/")[0]["name"]);
+    }
+
+    #[test]
+    fn large_counts_are_estimated() {
+        let facts = ask(EMAIL, Some("short"), json!({ "kind": "facts" }));
+        let log10 = facts["cardinality"]["log10"].as_f64().unwrap();
+        // More than u32::MAX, which the count gives up on.
+        assert!(log10 > 9.63 && log10 < 9.8, "{log10}");
+        let facts = ask("t = /[a-z]{20}/", Some("t"), json!({ "kind": "facts" }));
+        let log10 = facts["cardinality"]["log10"].as_f64().unwrap();
+        assert!((log10 - 20.0 * 26f64.log10()).abs() < 1e-9, "{log10}");
+    }
+
+    #[test]
+    fn shuffled_strings_follow_their_seed() {
+        let strings = |seed: u64| {
+            ask(
+                EMAIL,
+                Some("others"),
+                json!({ "kind": "strings", "limit": 5, "pathOrder": "shuffled", "characterOrder": "shuffled", "seed": seed }),
+            )["strings"]
+                .clone()
+        };
+        assert_eq!(strings(1), strings(1));
+        assert_ne!(strings(1), strings(2));
+    }
+
+    #[test]
+    fn errors_say_what_to_try() {
+        let (message, ..) = error("a = /(\\w+) \\1/", 0);
+        assert!(
+            message.starts_with("Backreferences are not supported. A backreference"),
+            "{message}"
+        );
+        let (message, ..) = error("a = /(?=a)b/", 0);
+        assert!(message.contains("a.intersection("), "{message}");
+        let (message, ..) = error("a = /\\bx/", 0);
+        assert!(
+            message.ends_with("spell out the characters around the word instead."),
+            "{message}"
+        );
+        let (message, ..) = error("a = /.*a.{16}/.complement()", 0);
+        assert!(
+            message.starts_with(
+                "The operation built an automaton with too many states: more than 100,000"
+            ),
+            "{message}"
+        );
     }
 }

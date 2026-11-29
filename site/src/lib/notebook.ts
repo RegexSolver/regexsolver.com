@@ -1,6 +1,7 @@
 /* The notebook demo's state: what each line is (`status`, run as the visitor
    types), the analyses of a line (computed when a section first shows them, then
-   kept), and the address bar that carries a notebook.
+   kept), the address bar that carries a notebook, and the notebook the browser
+   keeps for the next visit.
 
    An analysis is keyed by the line's `key` (wasm/src/notebook.rs), which
    changes when the line's term changes and only then: editing one line keeps
@@ -10,6 +11,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { EngineUnavailableError, notebook } from "./engine";
 import type { Model } from "./models";
 
+/* A line of the notebook. An `assert` line has no name or key, and `check`
+   says whether it holds and why. */
 export type LineStatus = {
   line: number;
   name: string | null;
@@ -18,13 +21,16 @@ export type LineStatus = {
   rust: string | null;
   length: [number | null, number | null] | null;
   error: { message: string; from: number; to: number } | null;
+  check: { passed: boolean; message: string } | null;
 };
 
+/* `log10`: the count of a finite language too large for an integer, as its
+   base-10 logarithm. */
 export type Facts = {
   cardinality:
     | { kind: "integer"; value: number }
     | { kind: "infinite" }
-    | { kind: "bigInteger" };
+    | { kind: "bigInteger"; log10: number };
   length: [number | null, number | null];
   finite: boolean;
   empty: boolean;
@@ -181,6 +187,45 @@ export async function decodeSource(encoded: string): Promise<string> {
     .pipeThrough(new DecompressionStream("deflate-raw"));
   return new Response(stream).text();
 }
+
+/* ---- The notebook the browser keeps ---- */
+
+/* What the next visit opens on, when its address holds no notebook. */
+export type Saved = {
+  source: string;
+  line: string;
+  other: string | null;
+  format: string;
+  inputs: string;
+};
+
+const SAVED_KEY = "notebook";
+/* The visitor's own notebook, set aside when they open an example. */
+const MINE_KEY = "notebook-mine";
+
+/* Storage can be blocked or full: then nothing is kept. */
+function read(key: string): Saved | null {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? "null");
+    return value && typeof value.source === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function write(key: string, value: Saved | null) {
+  try {
+    if (value) localStorage.setItem(key, JSON.stringify(value));
+    else localStorage.removeItem(key);
+  } catch {
+    // Nothing is kept.
+  }
+}
+
+export const loadSaved = () => read(SAVED_KEY);
+export const save = (value: Saved) => write(SAVED_KEY, value);
+export const loadMine = () => read(MINE_KEY);
+export const keepMine = (value: Saved | null) => write(MINE_KEY, value);
 
 /* `pattern` as a notebook pattern: between slashes, each slash written `\/`
    (`lex_pattern` in wasm/src/notebook.rs reads it back). */

@@ -21,6 +21,7 @@ import {
   type Extension,
   StateEffect,
   StateField,
+  Transaction,
 } from "@codemirror/state";
 import {
   Decoration,
@@ -38,9 +39,14 @@ import { docs } from "../../lib/docs";
 import type { LineStatus } from "../../lib/notebook";
 
 /* Where a line stands, shown at its end: run, running, not run yet (edited
-   since, or reading a line that was), or failed. `title` is what hovering
-   the mark says. */
-export type Mark = { state: "done" | "running" | "pending" | "error"; title: string };
+   since, or reading a line that was), or failed; an `assert` line holds
+   (`passed`) or does not (`failed`). `title` is what hovering the mark says,
+   `note` what is written beside it (why a check fails). */
+export type Mark = {
+  state: "done" | "running" | "pending" | "error" | "passed" | "failed";
+  title: string;
+  note?: string;
+};
 
 /* ---- Highlighting: the site's Prism colours (index.css), with a pattern's
    parts told apart: classes, escapes, quantifiers, alternation, and groups
@@ -51,9 +57,9 @@ type TokenState = { pattern: boolean; depth: number };
 /* The tags a group's parentheses take, by depth, in turn. */
 const DEPTH_TAGS = ["paren", "squareBracket", "brace"] as const;
 
-/* A pattern sits between slashes (`\/` is a slash), `#` starts a comment:
-   the same reading as the engine's lexer (wasm/src/notebook.rs). Every line
-   starts afresh. */
+/* A pattern sits between slashes (`\/` is a slash), a string between double
+   quotes, `#` starts a comment, `assert` starts a check: the same reading as
+   the engine's lexer (wasm/src/notebook.rs). Every line starts afresh. */
 const language = StreamLanguage.define<TokenState>({
   name: "regexsolver-notebook",
   startState: () => ({ pattern: false, depth: 0 }),
@@ -91,6 +97,11 @@ const language = StreamLanguage.define<TokenState>({
       state.depth = 0;
       return "meta";
     }
+    if (stream.match(/^"(\\.|[^"\\])*"?/)) return "docString";
+    if (stream.sol() || /^\s*$/.test(stream.string.slice(0, stream.start))) {
+      if (stream.match(/^assert(?![\w])(?!\s*=)/)) return "keyword";
+    }
+    if (stream.eat("!")) return "keyword";
     if (stream.match(/^[A-Za-z_]\w*/)) {
       return stream.string[stream.start - 1] === "." ? "propertyName" : "variableName";
     }
@@ -118,6 +129,8 @@ const highlight = HighlightStyle.define([
   { tag: tags.propertyName, color: "var(--prism-function)" },
   { tag: tags.number, color: "var(--prism-property)" },
   { tag: tags.variableName, color: "var(--ink)" },
+  { tag: tags.keyword, color: "var(--prism-keyword)", fontWeight: "700" },
+  { tag: tags.docString, color: "var(--prism-property)" },
   { tag: tags.punctuation, color: "var(--ink)" },
 ]);
 
@@ -130,11 +143,15 @@ const setDecorated = StateEffect.define<Decorated>();
 
 /* The marks' icons, drawn in currentColor: a tick, a turning arc, an empty
    ring, a cross. */
+const TICK = '<path d="M3.5 8.5l3 3 6-7"/>';
+const CROSS = '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>';
 const ICONS: Record<Mark["state"], string> = {
-  done: '<path d="M3.5 8.5l3 3 6-7"/>',
+  done: TICK,
   running: '<path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5"/>',
   pending: '<circle cx="8" cy="8" r="4.5"/>',
-  error: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+  error: CROSS,
+  passed: TICK,
+  failed: CROSS,
 };
 
 class MarkWidget extends WidgetType {
@@ -142,7 +159,11 @@ class MarkWidget extends WidgetType {
     super();
   }
   eq(other: MarkWidget) {
-    return other.mark.state === this.mark.state && other.mark.title === this.mark.title;
+    return (
+      other.mark.state === this.mark.state &&
+      other.mark.title === this.mark.title &&
+      other.mark.note === this.mark.note
+    );
   }
   toDOM() {
     const span = document.createElement("span");
@@ -151,6 +172,12 @@ class MarkWidget extends WidgetType {
     span.setAttribute("role", "img");
     span.setAttribute("aria-label", this.mark.title);
     span.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${ICONS[this.mark.state]}</svg>`;
+    if (this.mark.note) {
+      const note = document.createElement("span");
+      note.className = "cm-nb-note";
+      note.textContent = this.mark.note;
+      span.prepend(note);
+    }
     return span;
   }
   ignoreEvent() {
@@ -207,31 +234,41 @@ const decorations = StateField.define<{ data: Decorated; set: DecorationSet }>({
 });
 
 /* ---- Suggestions while typing: after a term and a dot, the engine's
-   operations; elsewhere, the names of the lines above. Never inside a pattern
-   or a comment. ---- */
+   operations (and its checks, on an `assert` line); `assert` at the start of
+   a line; elsewhere, the names of the lines above. Never inside a pattern, a
+   string or a comment. ---- */
 
-/* What picking an operation inserts, and where the cursor lands. */
+/* What picking an operation inserts, and where the cursor lands: inside the
+   parentheses, or inside the quotes of a check that takes a string. */
 function insertion(op: Operation): { text: string; cursor: number } {
+  if (op.args.startsWith('("')) return { text: `${op.name}("")`, cursor: op.name.length + 2 };
   return { text: `${op.name}()`, cursor: op.name.length + (op.args === "()" ? 2 : 1) };
 }
 
-/* Whether the end of `text` (a line up to the cursor) is code, inside a
-   pattern, or inside a comment. */
-function context(text: string): "code" | "pattern" | "comment" {
-  let pattern = false;
+/* Whether the end of `text` (a line up to the cursor) is code, or inside a
+   pattern, a string or a comment. */
+function context(text: string): "code" | "pattern" | "string" | "comment" {
+  let inside: "pattern" | "string" | null = null;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (pattern) {
+    if (inside) {
       if (c === "\\") i++;
-      else if (c === "/") pattern = false;
+      else if ((inside === "pattern" && c === "/") || (inside === "string" && c === '"'))
+        inside = null;
     } else if (c === "#") {
       return "comment";
     } else if (c === "/") {
-      pattern = true;
+      inside = "pattern";
+    } else if (c === '"') {
+      inside = "string";
     }
   }
-  return pattern ? "pattern" : "code";
+  return inside ?? "code";
 }
+
+/* Whether `text`, a line up to the cursor, is an `assert` line (the engine's
+   `is_assertion`). */
+const asserting = (text: string) => /^\s*assert(?![\w])(?!\s*=)/.test(text);
 
 function operationOption(op: Operation): Completion {
   return {
@@ -265,14 +302,23 @@ function completions(getOperations: () => Operation[], getLines: () => LineStatu
     // `term.`: a name, a closing parenthesis or a pattern's closing slash.
     const dot = before.match(/([\w)/])\.(\w*)$/);
     if (dot) {
-      return {
-        from: ctx.pos - dot[2].length,
-        options: getOperations().map(operationOption),
-        validFor: /^\w*$/,
-      };
+      // On an `assert` line, the checks first.
+      const checks = asserting(before);
+      const options = getOperations()
+        .filter((op) => checks || op.kind !== "check")
+        .map((op) => ({ ...operationOption(op), boost: checks && op.kind === "check" ? 1 : 0 }));
+      return { from: ctx.pos - dot[2].length, options, validFor: /^\w*$/ };
     }
     const word = ctx.matchBefore(/[A-Za-z_]\w*$/);
     if (!word && !ctx.explicit) return null;
+    // A check, at the start of a line.
+    if (word && /^\s*$/.test(before.slice(0, word.from - line.from)) && "assert".startsWith(word.text)) {
+      return {
+        from: word.from,
+        options: [{ label: "assert", detail: "a check", type: "keyword", apply: "assert " }],
+        validFor: /^\w*$/,
+      };
+    }
     // Any line above: lines read only lines above them.
     const options: Completion[] = getLines()
       .filter((l) => l.name && l.line < line.number && !l.error)
@@ -381,6 +427,17 @@ const theme = EditorView.theme({
   ".cm-nb-mark-running svg": { animation: "cm-nb-spin 0.8s linear infinite" },
   ".cm-nb-mark-pending": { color: "var(--mute)" },
   ".cm-nb-mark-error": { color: "var(--set-b)" },
+  ".cm-nb-mark-passed": { color: "var(--overlap)" },
+  ".cm-nb-mark-failed": { color: "var(--set-b)", width: "auto", maxWidth: "100%", gap: "8px" },
+  // Why a check fails, beside its cross: wraps under the line when long.
+  ".cm-nb-note": {
+    fontFamily: "var(--font-body)",
+    fontSize: "0.8125rem",
+    lineHeight: "1.4",
+    textAlign: "right",
+    overflowWrap: "anywhere",
+  },
+  ".cm-nb-mark-failed svg": { flexShrink: "0" },
   "@keyframes cm-nb-spin": { to: { transform: "rotate(360deg)" } },
   ".cm-tooltip": {
     border: "1px solid var(--rule)",
@@ -404,6 +461,9 @@ const theme = EditorView.theme({
 type EditorProps = {
   value: string;
   onChange: (value: string) => void;
+  /* The visitor typed, deleted, pasted or undid: not a notebook loaded from
+     elsewhere. */
+  onEdit?: () => void;
   /* The 1-based line the cursor is on. */
   onLine: (line: number) => void;
   lines: LineStatus[];
@@ -417,6 +477,7 @@ type EditorProps = {
 export default function Editor({
   value,
   onChange,
+  onEdit,
   onLine,
   lines,
   marks,
@@ -426,9 +487,9 @@ export default function Editor({
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   // The editor is built once; these refs give its callbacks the latest props.
-  const latest = useRef({ onChange, onLine, operations, lines });
+  const latest = useRef({ onChange, onEdit, onLine, operations, lines });
   useEffect(() => {
-    latest.current = { onChange, onLine, operations, lines };
+    latest.current = { onChange, onEdit, onLine, operations, lines };
   });
 
   useEffect(() => {
@@ -452,10 +513,14 @@ export default function Editor({
         ],
         icons: false,
       }),
-      placeholder("name = /pattern/   name = other.operation(…)   or just an expression"),
+      placeholder("name = /pattern/   name = other.operation(…)   assert a.subset(b)"),
       EditorView.contentAttributes.of({ "aria-label": "Notebook", spellcheck: "false" }),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) latest.current.onChange(update.state.doc.toString());
+        if (update.docChanged) {
+          latest.current.onChange(update.state.doc.toString());
+          if (update.transactions.some((tr) => tr.annotation(Transaction.userEvent)))
+            latest.current.onEdit?.();
+        }
         // Only the visitor's own moves: a notebook loaded from elsewhere
         // keeps the line it opens on.
         if ((update.docChanged || update.selectionSet) && update.view.hasFocus) {

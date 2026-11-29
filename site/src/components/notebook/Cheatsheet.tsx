@@ -12,6 +12,8 @@ const NOTEBOOK: Row[] = [
   ["name = /pattern/", "a line: a pattern, named"],
   ["name = other.union(b)", "an operation on lines above"],
   ["email.difference(gmail)", "a line without a name: it is _3 on line 3"],
+  ["assert a.subset(b)", "a check: a tick, or a cross and the string that breaks it"],
+  ["assert !a.is_empty()", "! checks the opposite"],
   ["/a\\/b/", "\\/ is a slash inside a pattern"],
   ["# note", "a comment, to the end of the line"],
   ["term.", "lists the operations"],
@@ -59,9 +61,23 @@ const Table = ({ title, rows, tone }: { title: string; rows: Row[]; tone: string
   </section>
 );
 
+/* The engine's methods of one kind, each linked to its docs.rs page. */
+const Methods = ({ list }: { list: Operation[] }) =>
+  list.map((op) => (
+    <div key={op.name} className="contents">
+      <dt className="font-mono whitespace-pre">
+        <Link to={docs(op.docs)} className="text-(--prism-function) hover:underline underline-offset-4">
+          {op.name}
+        </Link>
+        <span className="text-muted-foreground">{op.args}</span>
+      </dt>
+      <dd className="text-muted-foreground">{op.doc}</dd>
+    </div>
+  ));
+
 /* The notebook's language and the patterns it reads, on one page. The
-   operations come from the engine (`operations()`), so a new one shows up
-   here with its description. */
+   operations and checks come from the engine (`operations()`), so a new one
+   shows up here with its description. */
 export const Cheatsheet = ({
   open,
   onClose,
@@ -78,26 +94,19 @@ export const Cheatsheet = ({
         <section className="flex flex-col gap-2 min-w-0">
           <h3 className={capLabel}>OPERATIONS</h3>
           <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[0.8125rem]">
-            {operations.map((op) => (
-              <div key={op.name} className="contents">
-                <dt className="font-mono whitespace-pre">
-                  <Link
-                    to={docs(op.docs)}
-                    className="text-(--prism-function) hover:underline underline-offset-4"
-                  >
-                    {op.name}
-                  </Link>
-                  <span className="text-muted-foreground">{op.args}</span>
-                </dt>
-                <dd className="text-muted-foreground">{op.doc}</dd>
-              </div>
-            ))}
+            <Methods list={operations.filter((op) => op.kind === "operation")} />
             {REPEAT.map(([code, meaning]) => (
               <div key={code} className="contents">
                 <dt className="font-mono whitespace-pre pl-4 text-foreground">{code}</dt>
                 <dd className="text-muted-foreground">{meaning}</dd>
               </div>
             ))}
+          </dl>
+        </section>
+        <section className="flex flex-col gap-2 min-w-0">
+          <h3 className={capLabel}>CHECKS, AFTER ASSERT</h3>
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[0.8125rem]">
+            <Methods list={operations.filter((op) => op.kind === "check")} />
           </dl>
         </section>
       </div>

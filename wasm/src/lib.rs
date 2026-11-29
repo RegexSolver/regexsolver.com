@@ -225,11 +225,22 @@ pub(crate) fn convert(term: Term, format: Option<&str>) -> Result<Response, Fail
     })
 }
 
+/// An engine error as the page shows it: what went wrong, then, after a
+/// colon, why and what to try. `errorKind` (site/src/lib/engine.ts) keeps
+/// what comes before the colon for analytics, so keep that part fixed.
 pub(crate) fn describe(err: &EngineError) -> String {
     match err {
-        EngineError::OperationTimeOutError => "The operation took too much time.".to_string(),
-        EngineError::AutomatonHasTooManyStates => {
-            "The operation built an automaton with too many states.".to_string()
+        EngineError::OperationTimeOutError => format!(
+            "The operation took too much time: more than {} seconds, the demo's limit. Try smaller bounds, or fewer terms at once.",
+            EXECUTION_TIMEOUT_MS / 1000
+        ),
+        EngineError::AutomatonHasTooManyStates => format!(
+            "The operation built an automaton with too many states: more than {}, the demo's limit. A bounded repeat after `.*`, as in `.*a.{{20}}`, doubles the states with each step once it is complemented or intersected; try smaller bounds.",
+            group_thousands(MAX_NUMBER_OF_STATES)
+        ),
+        EngineError::UnsupportedRegexFeature(feature) => {
+            let hint = unsupported_hint(feature).unwrap_or_default();
+            format!("Unsupported regex feature: {feature}.{hint}")
         }
         _ => {
             let message = err.to_string();
@@ -240,4 +251,38 @@ pub(crate) fn describe(err: &EngineError) -> String {
             }
         }
     }
+}
+
+/// What to write instead of a pattern feature the engine refuses, after the
+/// message that names it; `None` when there is nothing to add.
+pub(crate) fn unsupported_hint(message: &str) -> Option<&'static str> {
+    let message = message.to_lowercase();
+    // The engine names word boundaries and look-around in one message, which
+    // only word boundaries reach: `regex-syntax` refuses look-around first.
+    Some(if message.contains("backreference") {
+        " A backreference repeats what a group matched: no finite automaton can remember that, so it is not a regular language, the only kind regexsolver works on."
+    } else if message.contains("word boundar") {
+        " A pattern matches the whole string: spell out the characters around the word instead."
+    } else if message.contains("look-around") || message.contains("look-ahead") {
+        " Write the condition as a line of its own and intersect: `a.intersection(/.*[0-9].*/)` keeps the strings of a that hold a digit."
+    } else if message.contains("inline flag") {
+        " Spell out both cases instead of (?i): [aA]."
+    } else if message.contains("anchor") {
+        " Every pattern already matches the whole string: drop the anchor."
+    } else {
+        return None;
+    })
+}
+
+/// `n` with a comma between thousands: 100,000.
+fn group_thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }

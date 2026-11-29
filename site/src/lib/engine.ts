@@ -17,6 +17,9 @@ export type EngineResult = { type: string; value: unknown };
    engine error, retrying the same inputs may succeed. */
 export class EngineUnavailableError extends Error {}
 
+/* The visitor stopped the operation (`cancel`): not an answer either. */
+export class CancelledError extends EngineUnavailableError {}
+
 /* Longer than the engine's own timeout (EXECUTION_TIMEOUT_MS in wasm/src/lib.rs),
    counted from when the operation starts, not while the model downloads. */
 const RUN_TIMEOUT_MS = 15_000;
@@ -99,6 +102,16 @@ function getWorker(): Worker {
   return created;
 }
 
+/* Stops every operation under way by terminating the worker; each rejects
+   with a CancelledError. The next call starts a fresh worker, whose terms
+   are rebuilt from the requests. */
+export function cancel() {
+  if (!worker) return;
+  worker.terminate();
+  worker = null;
+  failAll(new CancelledError("Stopped."));
+}
+
 let preloaded: Worker | null = null;
 
 /* Starts the worker and its WebAssembly ahead of the first operation. Cheap
@@ -148,9 +161,16 @@ export function notebook<T>(request: object, model?: Model): Promise<T> {
   return call("notebook", JSON.stringify(request), model);
 }
 
-/* An operation a notebook line can call: what autocomplete lists. `docs` is
-   the method's page on docs.rs, relative to the crate. */
-export type Operation = { name: string; args: string; doc: string; docs: string };
+/* A method a notebook line can call: what autocomplete lists. An `operation`
+   returns a term; a `check` answers an `assert` line. `docs` is the method's
+   page on docs.rs, relative to the crate. */
+export type Operation = {
+  name: string;
+  kind: "operation" | "check";
+  args: string;
+  doc: string;
+  docs: string;
+};
 
 let operationList: Promise<Operation[]> | null = null;
 

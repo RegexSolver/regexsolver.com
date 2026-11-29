@@ -48,16 +48,19 @@ const SECTIONS: Section[] = [
           <strong>Anonymous analytics.</strong> PostHog records how the site is
           used: pages viewed, links clicked, demo operations run (the
           operation, the kind of result or error and the options, never the
-          patterns), approximate location derived from your IP address, and
+          patterns), which notebook example you open and which of its parts
+          you use (never what you type), approximate location derived from
+          your IP address, and
           your device and browser. Nothing is stored on your device for it, no
           profile of you is kept, and there is no screen recording. This rests
           on our legitimate interest in understanding how the site is used.
         </p>
         <p>
           <strong>Your browser keeps your settings.</strong> The light or dark
-          theme and the code tab you pick, and the models you download in the
-          demo, stay in your browser&rsquo;s storage, on your device. Clear them
-          from your browser&rsquo;s settings.
+          theme and the code tab you pick, the models you download in the
+          demo, and the notebook you were working on, so it is there when you
+          come back, stay in your browser&rsquo;s storage, on your device. Clear
+          them from your browser&rsquo;s settings.
         </p>
       </>
     ),
@@ -130,7 +133,7 @@ export const Privacy = () => (
   <Page>
     <h1 className="display text-(length:--t-h2)">Privacy policy</h1>
     <p className="mt-4 font-mono text-[0.6875rem] font-medium tracking-[0.14em] text-muted-foreground">
-      LAST UPDATED: 22 NOVEMBER 2026
+      LAST UPDATED: 26 NOVEMBER 2026
     </p>
 
     {SECTIONS.map((section, i) => (

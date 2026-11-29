@@ -1,17 +1,139 @@
-/* The notebook the demo opens with when the address bar holds none: a
-   difference returned as a pattern, with Compare and Match ready to try.
-   `line` is the line selected on arrival, `other` the one Compare starts with,
-   `inputs` what Match starts with. */
+/* The notebooks EXAMPLES opens, the first being the one the demo opens with
+   when the address bar holds none and the browser kept no notebook. Each is a
+   question a visitor might have about their own patterns, answered at a
+   glance: `line` is the line selected on arrival, `other` the one Compare
+   starts with, `inputs` what Test starts with, `format` Convert's format.
+   Line names must be valid Rust identifiers (no `static`, `type`…): the
+   notebook's program declares them. */
 
-export const INITIAL = {
-  source: [
-    "email = /[a-z0-9._]+@[a-z]+\\.(com|org|io)/",
-    "gmail = /[a-z0-9.]+@gmail\\.com/",
-    "others = email.difference(gmail)",
-    "tiny = /.{0,10}/",
-    "short = others.intersection(tiny)",
-  ].join("\n"),
-  line: "others",
-  other: "gmail",
-  inputs: "bob@mail.com\nalice@gmail.com\n_x@site.io\nbob@site.fr",
+export type Example = {
+  id: string;
+  title: string;
+  blurb: string;
+  source: string;
+  line: string;
+  other?: string;
+  inputs?: string;
+  format?: string;
 };
+
+export const EXAMPLES: Example[] = [
+  {
+    id: "refactor",
+    title: "Did my edit change the regex?",
+    blurb: "Swap [0-9] for \\d and get the string only one of them matches.",
+    source: [
+      "# Swapping [0-9] for \\d looks harmless. Is it?",
+      "before = /(0|[1-9][0-9]*)(\\.[0-9]+)?/",
+      "after = /(0|[1-9]\\d*)(\\.\\d+)?/",
+      "assert before.equivalent(after)",
+      "extra = after.difference(before)",
+    ].join("\n"),
+    line: "after",
+    other: "before",
+    inputs: "3.14\n042\n7.\n1٣",
+  },
+  {
+    id: "passwords",
+    title: "Passwords that pass every rule",
+    blurb: "One line per rule, intersect them, and Strings lists passwords that pass all of them.",
+    source: [
+      "# 8 to 16 printable characters, a digit, an uppercase letter, a symbol, no space",
+      "size = /[ -~]{8,16}/",
+      "digit = /.*[0-9].*/",
+      "upper = /.*[A-Z].*/",
+      "symbol = /.*[!@#$%^&*].*/",
+      "space = /.* .*/",
+      "password = size.intersection(digit, upper, symbol).difference(space)",
+      'assert password.is_match("Tr0ub4dor&3")',
+    ].join("\n"),
+    line: "password",
+    other: "size",
+    inputs: "hunter2\nCorrect-Horse-1\nP@ssw0rd!",
+  },
+  {
+    id: "routes",
+    title: "Do my routes overlap?",
+    blurb: "Prove that two routes never catch the same URL, or get a URL they both catch.",
+    source: [
+      "# A router tries these in turn. Can two of them catch the same URL?",
+      "user = /\\/users\\/[^\\/]+/",
+      "avatar = /\\/users\\/[^\\/]+\\/avatar/",
+      "me = /\\/users\\/me/",
+      "images = /\\/[a-z]+\\/[a-z0-9]+\\.(png|jpg)/",
+      "assert user.intersection(avatar).is_empty()",
+      "assert me.intersection(user).is_empty()",
+      "assert images.intersection(user).is_empty()",
+    ].join("\n"),
+    line: "images",
+    other: "user",
+    inputs: "/users/me\n/users/me/avatar\n/users/cat.png",
+  },
+  {
+    id: "vouchers",
+    title: "How many voucher codes are there?",
+    blurb: "Six characters with a digit and a letter, none of 0, 1, I or O: counted exactly.",
+    source: [
+      "# Six characters, at least one digit and one letter, nothing that looks alike",
+      "code = /[A-Z0-9]{6}/",
+      "digit = /.*[0-9].*/",
+      "letter = /.*[A-Z].*/",
+      "lookalike = /.*[01IO].*/",
+      "voucher = code.intersection(digit, letter).difference(lookalike)",
+    ].join("\n"),
+    line: "voucher",
+    other: "code",
+    inputs: "AB23CD\nAB10CD\nABCDEF",
+  },
+  {
+    id: "emails",
+    title: "Which emails aren't Gmail?",
+    blurb: "Take one pattern away from another, and keep the short ones.",
+    source: [
+      "email = /[a-z0-9._]+@[a-z]+\\.(com|org|io)/",
+      "gmail = /[a-z0-9.]+@gmail\\.com/",
+      "others = email.difference(gmail)",
+      "tiny = /.{0,10}/",
+      "short = others.intersection(tiny)",
+    ].join("\n"),
+    line: "others",
+    other: "gmail",
+    inputs: "bob@mail.com\nalice@gmail.com\n_x@site.io\nbob@site.fr",
+  },
+  {
+    id: "phones",
+    title: "What do these patterns add up to?",
+    blurb: "Three patterns kept over the years: Convert writes their union as one.",
+    source: [
+      "# Three phone formats, accepted over the years",
+      "dashed = /[0-9]{3}-[0-9]{4}/",
+      "either = /[0-9]{3}-?[0-9]{4}/",
+      "plain = /[0-9]{7}/",
+      "phones = dashed.union(either, plain)",
+      "assert phones.equivalent(either)",
+    ].join("\n"),
+    line: "phones",
+    other: "dashed",
+    inputs: "555-0199\n5550199\n555 0199",
+    format: "state_elimination",
+  },
+  {
+    id: "blowup",
+    title: "Watch an automaton blow up",
+    blurb: "Each character after the a doubles the states: at 16, the complement passes the demo's limit.",
+    source: [
+      "# Strings with an a exactly n characters from the end: the complement needs 2ⁿ states",
+      "n8 = /.*a.{8}/.complement()",
+      "n12 = /.*a.{12}/.complement()",
+      "n16 = /.*a.{16}/.complement()",
+    ].join("\n"),
+    line: "n12",
+    other: "n8",
+    inputs: "a0123456789ab\nbbbbbbbbbbbbb",
+  },
+];
+
+export const INITIAL = EXAMPLES[0];
+
+/* The example `source` is, if it is one, unedited. */
+export const exampleOf = (source: string) => EXAMPLES.find((e) => e.source === source);
