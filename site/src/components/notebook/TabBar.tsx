@@ -5,9 +5,9 @@ import { Plus, X } from "lucide-react";
 import type { Tab } from "../../lib/notebook";
 
 /* The open notebooks, as an editor's tabs: a click shows one, a double click
-   renames it, × or a middle click closes it, + opens an empty one. The bar
-   scrolls sideways when the tabs outgrow it, keeping the one on screen in
-   view. */
+   renames it, × or a middle click closes it, + opens an empty one. The tabs
+   scroll sideways when they outgrow the bar, keeping the one on screen in
+   view; `actions` stay at its right end. */
 export const TabBar = ({
   tabs,
   active,
@@ -15,6 +15,7 @@ export const TabBar = ({
   onClose,
   onNew,
   onRename,
+  actions,
 }: {
   tabs: Tab[];
   active: string;
@@ -22,6 +23,7 @@ export const TabBar = ({
   onClose: (id: string) => void;
   onNew: () => void;
   onRename: (id: string, title: string) => void;
+  actions?: React.ReactNode;
 }) => {
   const [renaming, setRenaming] = useState<string | null>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -100,6 +102,11 @@ export const TabBar = ({
       >
         <Plus aria-hidden className="w-4 h-4" />
       </button>
+      {actions && (
+        <nav aria-label="Notebook actions" className="shrink-0 ml-auto flex items-center gap-4 pl-3 pr-5 border-l border-rule">
+          {actions}
+        </nav>
+      )}
     </div>
   );
 };

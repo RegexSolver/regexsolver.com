@@ -22,7 +22,7 @@ export const CRATE_URL = "https://crates.io/crates/regexsolver";
 
 /** Header links, in display order. */
 export const NAV_ITEMS: SiteLink[] = [
-  { label: "Demo", site: "website", path: "/demo/" },
+  { label: "Notebook", site: "website", path: "/demo/" },
   { label: "Docs ↗", site: "external", path: DOCS_URL },
   { label: "GitHub ↗", site: "external", path: GITHUB_URL },
 ];

@@ -128,9 +128,9 @@ function uniqueTitle(title: string, tabs: Tab[]) {
 /* What a notebook is called on its tab when nothing else names it. */
 const titleOf = (source: string, fallback: string) => exampleOf(source)?.tab ?? fallback;
 
-/* The notebook demo, a workspace that fills the window below the bar: the
-   editor on the left, under the notebook's title and actions (EXAMPLES,
-   SHARE, CHEATSHEET) and the open notebooks' tabs, over TRY's suggestions;
+/* RegexSolver Notebook, a workspace that fills the window below the bar:
+   the editor on the left, under the open notebooks' tabs and the actions
+   beside them (EXAMPLES, SHARE, CHEATSHEET), over TRY's suggestions;
    the selected line's inspector on the right, the line between them dragged
    to resize it. Stacked on a phone. The address bar carries the notebook on
    screen (#nb=…), so a notebook is shared by its link; links to the former
@@ -353,6 +353,12 @@ export const Notebook = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, source, selected, other, format, inputs, tabs, active]);
 
+  // The browser tab names the notebook on screen, as an editor does its file.
+  const activeTitle = tabs.find((t) => t.id === active)?.title;
+  useEffect(() => {
+    if (activeTitle) document.title = `Notebook - ${activeTitle} | RegexSolver`;
+  }, [activeTitle]);
+
   // The cursor's line is the selected one, once the engine has run it: a
   // line being typed is selected when its status arrives. An `assert` line
   // is selected by its number (`@4`).
@@ -565,48 +571,7 @@ export const Notebook = () => {
         className="flex-1 min-h-0 grid lg:grid-cols-[minmax(0,1fr)_auto_var(--side)]"
       >
         <section aria-label="Notebook" className="flex flex-col min-w-0 min-h-0">
-          <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3 border-b border-rule">
-            <div className="min-w-0">
-              <h1 className="font-mono text-[0.8125rem] font-bold">Regex notebook</h1>
-              <p className="text-xs text-muted-foreground">
-                Combine regexes line by line, count and compare what they match, and{" "}
-                <span className="font-mono">assert</span> what must hold. It all runs in your browser.
-              </p>
-            </div>
-            <nav aria-label="Notebook actions" className="flex items-center gap-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setExamples(true);
-                  track("notebook_examples_opened");
-                }}
-                className={action}
-              >
-                <BookOpen aria-hidden className="w-3.5 h-3.5" />
-                EXAMPLES
-              </button>
-              <button type="button" onClick={share} className={action}>
-                <Link2 aria-hidden className="w-3.5 h-3.5" />
-                {shared === "copied" ? "LINK COPIED" : shared === "refused" ? "COPY THE ADDRESS BAR" : "SHARE"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCheatsheet(true);
-                  track("notebook_cheatsheet_opened");
-                }}
-                className={action}
-              >
-                <CircleHelp aria-hidden className="w-3.5 h-3.5" />
-                CHEATSHEET
-              </button>
-            </nav>
-            {shareNote && (
-              <p role="status" className="basis-full text-xs text-muted-foreground">
-                {shareNote}
-              </p>
-            )}
-          </header>
+          <h1 className="sr-only">RegexSolver Notebook</h1>
           <Cheatsheet open={cheatsheet} onClose={() => setCheatsheet(false)} operations={ops} />
           <Examples
             open={examples}
@@ -629,7 +594,42 @@ export const Notebook = () => {
             onClose={closeTab}
             onNew={() => openTab(BLANK, "Untitled")}
             onRename={renameTab}
+            actions={
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExamples(true);
+                    track("notebook_examples_opened");
+                  }}
+                  className={action}
+                >
+                  <BookOpen aria-hidden className="w-3.5 h-3.5" />
+                  <span className="sr-only sm:not-sr-only">EXAMPLES</span>
+                </button>
+                <button type="button" onClick={share} className={action}>
+                  <Link2 aria-hidden className="w-3.5 h-3.5" />
+                  {shared === "copied" ? "LINK COPIED" : shared === "refused" ? "COPY THE ADDRESS BAR" : "SHARE"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCheatsheet(true);
+                    track("notebook_cheatsheet_opened");
+                  }}
+                  className={action}
+                >
+                  <CircleHelp aria-hidden className="w-3.5 h-3.5" />
+                  <span className="sr-only sm:not-sr-only">CHEATSHEET</span>
+                </button>
+              </>
+            }
           />
+          {shareNote && (
+            <p role="status" className="shrink-0 px-5 py-2 border-b border-rule text-xs text-muted-foreground">
+              {shareNote}
+            </p>
+          )}
           <div className="flex-1 min-h-0">
             <Editor
               value={source}

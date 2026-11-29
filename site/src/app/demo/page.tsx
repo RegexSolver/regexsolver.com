@@ -3,12 +3,14 @@ import { JsonLd } from "@/components/JsonLd";
 import { breadcrumb, OG_IMAGE, og } from "@/lib/seo";
 import { DemoPage } from "@/views/DemoPage";
 
-// Breadcrumb / sitelink name. The tab + SERP title is metaTitle: with the
-// " | RegexSolver" template it should land at 50-60 chars.
-const title = "Live Demo";
-const metaTitle = "Live Demo: try regex set operations online";
+// The product is RegexSolver Notebook. Breadcrumb / sitelink name. The tab
+// + SERP title is metaTitle, "Notebook - …": with the " | RegexSolver"
+// template it should land at 50-60 chars. Once open, the browser tab names
+// the notebook on screen instead (`Notebook.tsx`).
+const title = "Notebook";
+const metaTitle = "Notebook - Combine, compare and test regexes";
 const description =
-  "A regex notebook in your browser: combine patterns line by line, count their strings, compare them, and get the same program in Rust.";
+  "RegexSolver Notebook, in your browser: combine regexes line by line, count and compare what they match, assert what must hold, and get the same program in Rust.";
 
 export const metadata: Metadata = {
   title: metaTitle,
