@@ -9,6 +9,9 @@ monorepo, where a console and a docs site shared it too; both are retired.
 - `./analytics` — `initAnalytics(posthog, {token, apiHost, source, debug})`: PostHog,
   cookieless and anonymous (`memory` persistence, no person profiles, no exception
   capture or session recording), so there is no consent to ask and no cookie banner.
+  `before_send` strips the query and fragment from this site's URLs (`$current_url`,
+  `$referrer`…): the demo keeps what a visitor typed there (`/demo/#nb=…`). Mark an
+  element `ph-no-capture` when its text or href can be what a visitor typed.
   `source` is registered as the `app` super property and the hostname-derived
   `environment` (`dev`/`prod`) as another. A `local` hostname (localhost / 127.0.0.1 /
   *.local) skips init: local dev never sends events. The site's privacy policy

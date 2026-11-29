@@ -334,7 +334,7 @@ export const Demo = ({ syncUrl = false }: { syncUrl?: boolean }) => {
     if (syncUrl) preloadEngine();
   }, [syncUrl]);
 
-  // The inputs as a query string: the /demo/ notebook opens it.
+  // The inputs as a query string: the /demo/ notebook opens it, after the #.
   const query = useMemo(() => {
     const params = new URLSearchParams();
     params.set("op", operation);
@@ -914,8 +914,10 @@ export const Demo = ({ syncUrl = false }: { syncUrl?: boolean }) => {
             )}
             {!syncUrl && (
               <Link
-                to={`/demo/?${query}`}
-                className={`${capLabel} hover:text-foreground transition-colors ml-auto`}
+                // After the #, the patterns reach no server; ph-no-capture
+                // keeps the link (and its patterns) out of autocapture.
+                to={`/demo/#${query}`}
+                className={`ph-no-capture ${capLabel} hover:text-foreground transition-colors ml-auto`}
                 onClick={() => {
                   if (analyticsEnabled)
                     posthog.capture("demo_opened_in_notebook", { operation });

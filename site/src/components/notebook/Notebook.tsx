@@ -66,6 +66,12 @@ const SIDE_DEFAULT = 520;
 const SIDE_MIN = 340;
 const EDITOR_MIN = 360;
 
+/* A shared link longer than this gets a word of warning: Discord cuts
+   messages at 2,000 characters, and some other apps cut long links. The
+   link itself has no limit a browser would hit: the notebook rides after the
+   #, never sent to a server. */
+const LONG_LINK = 2000;
+
 /* How many lines a notebook reaches for `notebook_grew`, each reported once. */
 const GROWTH = [5, 10, 20];
 
@@ -132,6 +138,8 @@ export const Notebook = () => {
   // What SHARE says for a moment after a click: copied, or that the clipboard
   // refused and the address bar holds the link.
   const [shared, setShared] = useState<"copied" | "refused" | null>(null);
+  // Said for a moment after SHARE copies a link some apps would cut.
+  const [shareNote, setShareNote] = useState<string | null>(null);
   // The visitor's own notebook, set aside while they look at an example.
   const [mine, setMine] = useState<Saved | null>(null);
   // On a phone, after the visitor picks a line: the inspector is below, so
@@ -160,51 +168,75 @@ export const Notebook = () => {
     inputs: e.inputs ?? "",
   });
 
-  // Read the address bar once (a static export only has it in the browser).
+  // Read the address bar (a static export only has it in the browser): the
+  // notebook after the # (`#nb=…`), which browsers never send to a server,
+  // or, in links made before it moved there, in the query (`?nb=…`, and the
+  // former demo's `?op=…`). A link opened over the visitor's own notebook
+  // sets it aside first ("Your notebook" in EXAMPLES). A link pasted into
+  // this tab changes only the #: it opens too.
   const openedAt = useRef(0);
   useEffect(() => {
     openedAt.current = Date.now();
     preloadEngine();
     operations().then(setOps, () => {});
-    const params = new URLSearchParams(window.location.search);
-    const load = async () => {
-      setMine(loadMine());
+    const load = async (first: boolean) => {
+      const hash = new URLSearchParams(window.location.hash.slice(1));
+      const inHash = hash.has("nb") || hash.has("op");
+      const params = inHash ? hash : new URLSearchParams(first ? window.location.search : "");
+      const saved = loadSaved();
+      let mine = loadMine();
+      const setAside = (text: string) => {
+        if (saved?.source.trim() && saved.source !== text && !exampleOf(saved.source)) {
+          keepMine(saved);
+          mine = saved;
+        }
+      };
       let from = "default";
       const nb = params.get("nb");
       const legacy = fromLegacy(params);
-      const saved = loadSaved();
       if (nb) {
         try {
           const text = await decodeSource(nb);
+          setAside(text);
           setSource(text);
           setSelected(params.get("line") ?? "");
           setOther(params.get("other"));
           setInputs(exampleOf(text)?.inputs ?? "");
-          from = "link";
+          setCursorLine(null);
+          from = inHash ? "link" : "query_link";
         } catch {
           // A damaged link: the default notebook.
         }
       } else if (legacy) {
+        setAside(legacy.source);
         setSource(legacy.source);
         setSelected(legacy.line);
         setOther(legacy.other ?? null);
         setInputs("");
+        setCursorLine(null);
         if (legacy.format) setFormat(legacy.format);
         from = "legacy";
+      } else if (!first) {
+        // The # changed to something that is not a notebook.
+        return;
       } else if (saved) {
         apply(saved);
         from = "saved";
       }
+      setMine(mine);
       const f = params.get("format");
       if (f) setFormat(f);
       setOpened(true);
       track("notebook_opened", { from });
     };
-    load();
+    load(true);
+    const onHash = () => load(false);
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  /* The address bar's query for what is on screen. */
-  const query = async () => {
+  /* The address bar's fragment for what is on screen. */
+  const fragment = async () => {
     const params = new URLSearchParams();
     params.set("nb", await encodeSource(source));
     if (selected) params.set("line", selected);
@@ -219,16 +251,17 @@ export const Notebook = () => {
     if (!opened) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const q = await query();
+      const f = await fragment();
       if (cancelled) return;
-      window.history.replaceState(null, "", `${window.location.pathname}?${q}`);
+      // The query of an older link goes: the notebook lives after the #.
+      window.history.replaceState(null, "", `${window.location.pathname}#${f}`);
       save(current());
     }, 300);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-    // `query` and `current` read these.
+    // `fragment` and `current` read these.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened, source, selected, other, format, inputs]);
 
@@ -376,7 +409,7 @@ export const Notebook = () => {
   };
 
   const share = async () => {
-    const url = `${window.location.origin}${window.location.pathname}?${await query()}`;
+    const url = `${window.location.origin}${window.location.pathname}#${await fragment()}`;
     window.history.replaceState(null, "", url);
     try {
       await navigator.clipboard.writeText(url);
@@ -384,8 +417,14 @@ export const Notebook = () => {
     } catch {
       setShared("refused");
     }
+    setShareNote(
+      url.length > LONG_LINK
+        ? `This link is ${url.length.toLocaleString("en-US")} characters long: some apps cut links past ${LONG_LINK.toLocaleString("en-US")} (Discord, for one).`
+        : null,
+    );
     setTimeout(() => setShared(null), 2500);
-    track("notebook_shared", { example: exampleOf(source)?.id ?? null });
+    setTimeout(() => setShareNote(null), 8000);
+    track("notebook_shared", { example: exampleOf(source)?.id ?? null, long: url.length > LONG_LINK });
   };
 
   const valid = named.filter((l) => l.key && !l.error);
@@ -439,7 +478,10 @@ export const Notebook = () => {
   );
 
   return (
-    <div className="flex flex-col min-w-0 border-y border-rule lg:h-[calc(100dvh-4rem)]">
+    // ph-no-capture: PostHog's autocapture skips the notebook, whose buttons
+    // and links carry what the visitor typed (strings, lines); its own
+    // `track` events say how it is used.
+    <div className="ph-no-capture flex flex-col min-w-0 border-y border-rule lg:h-[calc(100dvh-4rem)]">
       <div
         ref={workspace}
         style={{ "--side": `${side}px` } as React.CSSProperties}
@@ -482,6 +524,11 @@ export const Notebook = () => {
                 CHEATSHEET
               </button>
             </nav>
+            {shareNote && (
+              <p role="status" className="basis-full text-xs text-muted-foreground">
+                {shareNote}
+              </p>
+            )}
           </header>
           <Cheatsheet open={cheatsheet} onClose={() => setCheatsheet(false)} operations={ops} />
           <Examples
