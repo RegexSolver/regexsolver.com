@@ -38,6 +38,22 @@ export const EXAMPLES: Example[] = [
     inputs: "3.14\n042\n7.\n1٣",
   },
   {
+    id: "dates",
+    title: "Does my date check accept days that do not exist?",
+    tab: "Dates",
+    blurb: "A common date pattern accepts November 31 and February 30: find the days that do not exist, and take them out.",
+    source: [
+      "# A common date check. Does it accept days that do not exist?",
+      "date = /[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])/",
+      "impossible = /.*-02-3[01]|.*-(04|06|09|11)-31/",
+      "assert date.intersection(impossible).is_empty()",
+      "fixed = date.difference(impossible)",
+    ].join("\n"),
+    line: "fixed",
+    other: "date",
+    inputs: "2024-02-29\n2024-02-30\n2024-04-31\n2024-12-31",
+  },
+  {
     id: "passwords",
     title: "Passwords that pass every rule",
     tab: "Passwords",
@@ -125,21 +141,6 @@ export const EXAMPLES: Example[] = [
     other: "dashed",
     inputs: "555-0199\n5550199\n555 0199",
     format: "state_elimination",
-  },
-  {
-    id: "blowup",
-    title: "Watch an automaton blow up",
-    tab: "Blow-up",
-    blurb: "Each character after the a doubles the states: at 16, the complement passes the demo's limit.",
-    source: [
-      "# Strings with an a exactly n characters from the end: the complement needs 2ⁿ states",
-      "n8 = /.*a.{8}/.complement()",
-      "n12 = /.*a.{12}/.complement()",
-      "n16 = /.*a.{16}/.complement()",
-    ].join("\n"),
-    line: "n12",
-    other: "n8",
-    inputs: "a0123456789ab\nbbbbbbbbbbbbb",
   },
 ];
 
