@@ -61,7 +61,7 @@ const SECTIONS: Section[] = [
         <p>
           <strong>Your browser keeps your settings.</strong> The light or dark
           theme and the code tab you pick, the models you download in the
-          demo, and the notebook you were working on, so it is there when you
+          demo, and the notebooks you have open, so they are there when you
           come back, stay in your browser&rsquo;s storage, on your device. Clear
           them from your browser&rsquo;s settings.
         </p>

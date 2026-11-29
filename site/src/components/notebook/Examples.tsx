@@ -1,7 +1,6 @@
 "use client";
 
 import { type Example, EXAMPLES } from "../../lib/examples";
-import type { Saved } from "../../lib/notebook";
 import { Dialog } from "../ui/Dialog";
 import { capLabel } from "../ui/form";
 
@@ -33,41 +32,28 @@ const Row = ({
   </li>
 );
 
-/* The examples (lib/examples.ts), each a question answered at a glance, and
-   the visitor's own notebook when an example took its place. */
+/* The examples (lib/examples.ts), each a question answered at a glance,
+   each opening in a tab; OPEN marks those a tab holds unedited. */
 export const Examples = ({
   open,
   onClose,
-  current,
-  mine,
+  opened,
   onExample,
-  onMine,
 }: {
   open: boolean;
   onClose: () => void;
-  /* The notebook on screen. */
-  current: string;
-  /* The visitor's notebook, set aside. */
-  mine: Saved | null;
+  /* The ids of the examples open, unedited, in a tab. */
+  opened: Set<string>;
   onExample: (example: Example) => void;
-  onMine: () => void;
 }) => (
   <Dialog open={open} onClose={onClose} title="EXAMPLES">
     <ul className="flex flex-col divide-y divide-rule py-1">
-      {mine && (
-        <Row
-          title="Your notebook"
-          blurb="The notebook you were working on, as you left it."
-          current={false}
-          onOpen={onMine}
-        />
-      )}
       {EXAMPLES.map((e) => (
         <Row
           key={e.id}
           title={e.title}
           blurb={e.blurb}
-          current={e.source === current}
+          current={opened.has(e.id)}
           onOpen={() => onExample(e)}
         />
       ))}

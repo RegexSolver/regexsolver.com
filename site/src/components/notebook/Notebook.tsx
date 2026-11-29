@@ -9,14 +9,15 @@ import { type Example, INITIAL, exampleOf } from "../../lib/examples";
 import {
   type LineStatus,
   type Saved,
+  type Tab,
   decodeSource,
   encodeSource,
   fromLegacy,
   isLineBusy,
-  keepMine,
-  loadMine,
-  loadSaved,
-  save,
+  loadOldNotebooks,
+  loadWorkspace,
+  newTabId,
+  saveWorkspace,
   useAnswers,
   useStatus,
 } from "../../lib/notebook";
@@ -34,6 +35,7 @@ import { capLabel } from "../ui/form";
 import { Cheatsheet } from "./Cheatsheet";
 import type { Mark } from "./Editor";
 import { Examples } from "./Examples";
+import { TabBar } from "./TabBar";
 import {
   CANCEL_AFTER_S,
   Inspector,
@@ -112,14 +114,28 @@ function suggestions(named: LineStatus[], source: string, a?: string, b?: string
     .slice(0, 3);
 }
 
+/* An empty notebook, as + opens it. */
+const BLANK: Saved = { source: "", line: "", other: null, format: DEFAULT_FORMAT, inputs: "" };
+
+/* `title`, or `title 2`, `title 3`… when a tab has it already. */
+function uniqueTitle(title: string, tabs: Tab[]) {
+  const taken = new Set(tabs.map((t) => t.title));
+  let candidate = title;
+  for (let i = 2; taken.has(candidate); i++) candidate = `${title} ${i}`;
+  return candidate;
+}
+
+/* What a notebook is called on its tab when nothing else names it. */
+const titleOf = (source: string, fallback: string) => exampleOf(source)?.tab ?? fallback;
+
 /* The notebook demo, a workspace that fills the window below the bar: the
    editor on the left, under the notebook's title and actions (EXAMPLES,
-   SHARE, CHEATSHEET) and over TRY's suggestions; the selected line's
-   inspector on the right, the line between them dragged to resize it.
-   Stacked on a phone. The address bar carries the notebook (?nb=…), so a
-   notebook is shared by its link; links to the former one-operation demo
-   (?op=…&a=…) open as a notebook. Without one, the notebook the browser kept
-   opens, or the first example. */
+   SHARE, CHEATSHEET) and the open notebooks' tabs, over TRY's suggestions;
+   the selected line's inspector on the right, the line between them dragged
+   to resize it. Stacked on a phone. The address bar carries the notebook on
+   screen (#nb=…), so a notebook is shared by its link; links to the former
+   one-operation demo (?op=…&a=…) open as a notebook. The tabs are kept for
+   the next visit; the first visit opens the first example. */
 export const Notebook = () => {
   const [source, setSource] = useState(INITIAL.source);
   const [selected, setSelected] = useState(INITIAL.line);
@@ -140,8 +156,10 @@ export const Notebook = () => {
   const [shared, setShared] = useState<"copied" | "refused" | null>(null);
   // Said for a moment after SHARE copies a link some apps would cut.
   const [shareNote, setShareNote] = useState<string | null>(null);
-  // The visitor's own notebook, set aside while they look at an example.
-  const [mine, setMine] = useState<Saved | null>(null);
+  // The open notebooks and the one on screen, whose live state is the one
+  // above (`source`, `selected`…): its entry in `tabs` lags until `snapshot`.
+  const [tabs, setTabs] = useState<Tab[]>([]);
+  const [active, setActive] = useState("");
   // On a phone, after the visitor picks a line: the inspector is below, so
   // a button offers to go there until it is in view.
   const [jumpOffer, setJumpOffer] = useState(false);
@@ -168,71 +186,141 @@ export const Notebook = () => {
     inputs: e.inputs ?? "",
   });
 
+  /* The tabs, the one on screen up to date. */
+  const snapshot = () => tabs.map((t) => (t.id === active ? { ...t, ...current() } : t));
+
+  /* Shows tab `id` of `list` (the tabs as they are about to be). */
+  const show = (id: string, list: Tab[]) => {
+    const tab = list.find((t) => t.id === id);
+    if (!tab) return;
+    setTabs(list);
+    setActive(id);
+    apply(tab);
+  };
+
+  /* Opens `n` in a new tab titled `title`, or, with `reuse`, shows the tab
+     that already has its text. */
+  const openTab = (n: Saved, title: string, { example, reuse = false }: { example?: string; reuse?: boolean } = {}) => {
+    const list = snapshot();
+    const same = reuse ? list.find((t) => t.source === n.source) : undefined;
+    if (same) return show(same.id, list);
+    const tab: Tab = { ...n, id: newTabId(), title: uniqueTitle(title, list), example };
+    show(tab.id, [...list, tab]);
+    track("notebook_tab_opened", { kind: example ? "example" : reuse ? "link" : "new", tabs: list.length + 1 });
+  };
+
+  const closeTab = (id: string) => {
+    const list = snapshot();
+    const at = list.findIndex((t) => t.id === id);
+    let rest = list.filter((t) => t.id !== id);
+    if (rest.length === 0) rest = [{ ...BLANK, id: newTabId(), title: "Untitled" }];
+    if (id === active) show(rest[Math.min(at, rest.length - 1)].id, rest);
+    else setTabs(rest);
+    track("notebook_tab_closed", { tabs: rest.length });
+  };
+
+  const renameTab = (id: string, title: string) => {
+    const name = title.trim();
+    const tab = tabs.find((t) => t.id === id);
+    if (!name || !tab || name === tab.title) return;
+    setTabs(snapshot().map((t) => (t.id === id ? { ...t, title: name } : t)));
+    track("notebook_tab_renamed");
+  };
+
+  // A link pasted into this tab opens from an event the mount's effect set
+  // up: it calls the latest `openTab`.
+  const latest = useRef(openTab);
+  useEffect(() => {
+    latest.current = openTab;
+  });
+
   // Read the address bar (a static export only has it in the browser): the
   // notebook after the # (`#nb=…`), which browsers never send to a server,
   // or, in links made before it moved there, in the query (`?nb=…`, and the
-  // former demo's `?op=…`). A link opened over the visitor's own notebook
-  // sets it aside first ("Your notebook" in EXAMPLES). A link pasted into
-  // this tab changes only the #: it opens too.
+  // former demo's `?op=…`). A link opens in a tab of its own, or shows the
+  // tab that has its text. A link pasted into this tab changes only the #:
+  // it opens too.
   const openedAt = useRef(0);
   useEffect(() => {
     openedAt.current = Date.now();
     preloadEngine();
     operations().then(setOps, () => {});
-    const load = async (first: boolean) => {
-      const hash = new URLSearchParams(window.location.hash.slice(1));
-      const inHash = hash.has("nb") || hash.has("op");
-      const params = inHash ? hash : new URLSearchParams(first ? window.location.search : "");
-      const saved = loadSaved();
-      let mine = loadMine();
-      const setAside = (text: string) => {
-        if (saved?.source.trim() && saved.source !== text && !exampleOf(saved.source)) {
-          keepMine(saved);
-          mine = saved;
-        }
-      };
-      let from = "default";
+    /* The notebook a link carries, if any. */
+    const linked = async (params: URLSearchParams, inHash: boolean) => {
+      const format = params.get("format");
       const nb = params.get("nb");
-      const legacy = fromLegacy(params);
       if (nb) {
         try {
           const text = await decodeSource(nb);
-          setAside(text);
-          setSource(text);
-          setSelected(params.get("line") ?? "");
-          setOther(params.get("other"));
-          setInputs(exampleOf(text)?.inputs ?? "");
-          setCursorLine(null);
-          from = inHash ? "link" : "query_link";
+          const n: Saved = {
+            source: text,
+            line: params.get("line") ?? "",
+            other: params.get("other"),
+            format: format ?? DEFAULT_FORMAT,
+            inputs: exampleOf(text)?.inputs ?? "",
+          };
+          return { n, title: titleOf(text, "Shared"), from: inHash ? "link" : "query_link" };
         } catch {
-          // A damaged link: the default notebook.
+          // A damaged link: no notebook.
+          return null;
         }
-      } else if (legacy) {
-        setAside(legacy.source);
-        setSource(legacy.source);
-        setSelected(legacy.line);
-        setOther(legacy.other ?? null);
-        setInputs("");
-        setCursorLine(null);
-        if (legacy.format) setFormat(legacy.format);
-        from = "legacy";
-      } else if (!first) {
-        // The # changed to something that is not a notebook.
-        return;
-      } else if (saved) {
-        apply(saved);
-        from = "saved";
       }
-      setMine(mine);
-      const f = params.get("format");
-      if (f) setFormat(f);
-      setOpened(true);
-      track("notebook_opened", { from });
+      const legacy = fromLegacy(params);
+      if (!legacy) return null;
+      const n: Saved = {
+        source: legacy.source,
+        line: legacy.line,
+        other: legacy.other ?? null,
+        format: format ?? legacy.format ?? DEFAULT_FORMAT,
+        inputs: "",
+      };
+      return { n, title: "Shared", from: "legacy" };
     };
-    load(true);
-    const onHash = () => load(false);
+    const hashParams = () => new URLSearchParams(window.location.hash.slice(1));
+    const load = async () => {
+      const hash = hashParams();
+      const inHash = hash.has("nb") || hash.has("op");
+      const found = await linked(inHash ? hash : new URLSearchParams(window.location.search), inHash);
+      const stored = loadWorkspace();
+      let list: Tab[];
+      let shown: string;
+      if (stored) {
+        list = stored.tabs;
+        shown = stored.active;
+      } else {
+        // The notebooks kept before tabs, or the first example.
+        list = [];
+        for (const n of loadOldNotebooks())
+          if (!list.some((t) => t.source === n.source))
+            list.push({ ...n, id: newTabId(), title: uniqueTitle(titleOf(n.source, "My notebook"), list) });
+        if (list.length === 0)
+          list = [{ ...fromExample(INITIAL), id: newTabId(), title: INITIAL.tab, example: INITIAL.id }];
+        shown = list[list.length - 1].id;
+      }
+      if (found) {
+        const same = list.find((t) => t.source === found.n.source);
+        if (same) {
+          list = list.map((t) => (t.id === same.id ? { ...t, ...found.n } : t));
+          shown = same.id;
+        } else {
+          const tab: Tab = { ...found.n, id: newTabId(), title: uniqueTitle(found.title, list) };
+          list = [...list, tab];
+          shown = tab.id;
+        }
+      }
+      show(shown, list);
+      setOpened(true);
+      track("notebook_opened", { from: found?.from ?? (stored ? "saved" : "default"), tabs: list.length });
+    };
+    load();
+    const onHash = async () => {
+      const found = await linked(hashParams(), true);
+      if (found) latest.current(found.n, found.title, { reuse: true });
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
+    // Once, on arrival: `show` only sets state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /* The address bar's fragment for what is on screen. */
@@ -246,7 +334,7 @@ export const Notebook = () => {
   };
 
   // …and write it back, so the address bar always shares what is on screen,
-  // and the browser keeps it for the next visit.
+  // and the browser keeps the tabs for the next visit.
   useEffect(() => {
     if (!opened) return;
     let cancelled = false;
@@ -255,7 +343,7 @@ export const Notebook = () => {
       if (cancelled) return;
       // The query of an older link goes: the notebook lives after the #.
       window.history.replaceState(null, "", `${window.location.pathname}#${f}`);
-      save(current());
+      saveWorkspace({ tabs: snapshot(), active });
     }, 300);
     return () => {
       cancelled = true;
@@ -263,7 +351,7 @@ export const Notebook = () => {
     };
     // `fragment` and `current` read these.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opened, source, selected, other, format, inputs]);
+  }, [opened, source, selected, other, format, inputs, tabs, active]);
 
   // The cursor's line is the selected one, once the engine has run it: a
   // line being typed is selected when its status arrives. An `assert` line
@@ -397,17 +485,6 @@ export const Notebook = () => {
     if (!text.startsWith("assert ")) setSelected(text.split(" ")[0]);
   };
 
-  /* Opens `next`, first setting the visitor's own notebook aside: one that
-     is not an unedited example. */
-  const open = (next: Saved) => {
-    if (!exampleOf(source) && source.trim()) {
-      keepMine(current());
-      setMine(current());
-    }
-    apply(next);
-    setExamples(false);
-  };
-
   const share = async () => {
     const url = `${window.location.origin}${window.location.pathname}#${await fragment()}`;
     window.history.replaceState(null, "", url);
@@ -534,17 +611,24 @@ export const Notebook = () => {
           <Examples
             open={examples}
             onClose={() => setExamples(false)}
-            current={source}
-            mine={mine && mine.source !== source ? mine : null}
+            opened={new Set(snapshot().filter((t) => t.example && exampleOf(t.source)?.id === t.example).map((t) => t.example!))}
             onExample={(e) => {
-              open(fromExample(e));
+              // An example open and unedited is shown; otherwise a new tab.
+              const list = snapshot();
+              const open = list.find((t) => t.example === e.id && t.source === e.source);
+              if (open) show(open.id, list);
+              else openTab(fromExample(e), e.tab, { example: e.id });
+              setExamples(false);
               track("notebook_example_opened", { example: e.id });
             }}
-            onMine={() => {
-              const restored = mine!;
-              open(restored);
-              track("notebook_example_opened", { example: "mine" });
-            }}
+          />
+          <TabBar
+            tabs={tabs}
+            active={active}
+            onSelect={(id) => id !== active && show(id, snapshot())}
+            onClose={closeTab}
+            onNew={() => openTab(BLANK, "Untitled")}
+            onRename={renameTab}
           />
           <div className="flex-1 min-h-0">
             <Editor
@@ -630,7 +714,7 @@ export const Notebook = () => {
             ↓ Inspecting <span className="font-bold">{line.name ?? `line ${line.line}`}</span>
           </button>
         )}
-        {line && (
+        {line ? (
           <Inspector
             className="border-t border-rule lg:border-t-0"
             source={source}
@@ -665,6 +749,29 @@ export const Notebook = () => {
               track("notebook_string_tested");
             }}
           />
+        ) : (
+          <section
+            aria-label="Inspector"
+            className="flex flex-col gap-2 px-5 py-6 border-t border-rule lg:border-t-0 text-[0.8125rem] text-muted-foreground"
+          >
+            <p className="font-medium text-foreground">Nothing to inspect yet.</p>
+            <p>
+              Write a line on the left, a pattern between slashes such as{" "}
+              <span className="font-mono text-set-a">email = /[a-z]+@[a-z]+\.com/</span>, and it is
+              inspected here: what it matches, strings it matches, how it compares with another line.
+            </p>
+            <p>
+              Or open one of the{" "}
+              <button
+                type="button"
+                onClick={() => setExamples(true)}
+                className="text-foreground underline underline-offset-4 hover:text-set-a cursor-pointer transition-colors"
+              >
+                examples
+              </button>
+              .
+            </p>
+          </section>
         )}
       </div>
     </div>

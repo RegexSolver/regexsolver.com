@@ -1,5 +1,6 @@
-/* The notebooks EXAMPLES opens, the first being the one the demo opens with
-   when the address bar holds none and the browser kept no notebook. Each is a
+/* The notebooks EXAMPLES opens, each in a tab titled `tab`, the first being
+   the one the demo opens with when the address bar holds none and the browser
+   kept no notebook. Each is a
    question a visitor might have about their own patterns, answered at a
    glance: `line` is the line selected on arrival, `other` the one Compare
    starts with, `inputs` what Test starts with, `format` Convert's format.
@@ -9,6 +10,8 @@
 export type Example = {
   id: string;
   title: string;
+  /* Its title on a tab. */
+  tab: string;
   blurb: string;
   source: string;
   line: string;
@@ -21,6 +24,7 @@ export const EXAMPLES: Example[] = [
   {
     id: "refactor",
     title: "Did my edit change the regex?",
+    tab: "Edit check",
     blurb: "Swap [0-9] for \\d and get the string only one of them matches.",
     source: [
       "# Swapping [0-9] for \\d looks harmless. Is it?",
@@ -36,6 +40,7 @@ export const EXAMPLES: Example[] = [
   {
     id: "passwords",
     title: "Passwords that pass every rule",
+    tab: "Passwords",
     blurb: "One line per rule, intersect them, and Strings lists passwords that pass all of them.",
     source: [
       "# 8 to 16 printable characters, a digit, an uppercase letter, a symbol, no space",
@@ -54,6 +59,7 @@ export const EXAMPLES: Example[] = [
   {
     id: "routes",
     title: "Do my routes overlap?",
+    tab: "Routes",
     blurb: "Prove that two routes never catch the same URL, or get a URL they both catch.",
     source: [
       "# A router tries these in turn. Can two of them catch the same URL?",
@@ -72,6 +78,7 @@ export const EXAMPLES: Example[] = [
   {
     id: "vouchers",
     title: "How many voucher codes are there?",
+    tab: "Vouchers",
     blurb: "Six characters with a digit and a letter, none of 0, 1, I or O: counted exactly.",
     source: [
       "# Six characters, at least one digit and one letter, nothing that looks alike",
@@ -88,6 +95,7 @@ export const EXAMPLES: Example[] = [
   {
     id: "emails",
     title: "Which emails aren't Gmail?",
+    tab: "Emails",
     blurb: "Take one pattern away from another, and keep the short ones.",
     source: [
       "email = /[a-z0-9._]+@[a-z]+\\.(com|org|io)/",
@@ -103,6 +111,7 @@ export const EXAMPLES: Example[] = [
   {
     id: "phones",
     title: "What do these patterns add up to?",
+    tab: "Phones",
     blurb: "Three patterns kept over the years: Convert writes their union as one.",
     source: [
       "# Three phone formats, accepted over the years",
@@ -120,6 +129,7 @@ export const EXAMPLES: Example[] = [
   {
     id: "blowup",
     title: "Watch an automaton blow up",
+    tab: "Blow-up",
     blurb: "Each character after the a doubles the states: at 16, the complement passes the demo's limit.",
     source: [
       "# Strings with an a exactly n characters from the end: the complement needs 2ⁿ states",

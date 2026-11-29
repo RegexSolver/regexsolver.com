@@ -487,6 +487,8 @@ export default function Editor({
 }: EditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  // The extensions, to start afresh on a notebook loaded from elsewhere.
+  const extensionList = useRef<Extension[]>([]);
   // The editor is built once; these refs give its callbacks the latest props.
   const latest = useRef({ onChange, onEdit, onLine, operations, lines });
   useEffect(() => {
@@ -532,6 +534,7 @@ export default function Editor({
       }),
       theme,
     ];
+    extensionList.current = extensions;
     const created = new EditorView({
       parent: host.current!,
       state: EditorState.create({ doc: value, extensions }),
@@ -545,11 +548,21 @@ export default function Editor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A notebook loaded from elsewhere (an example, the address bar).
+  // A notebook loaded from elsewhere (another tab, an example, a link) or a
+  // line added by a button. Another notebook starts afresh, its own undo
+  // history with it, so undo never brings back another tab's text; a line
+  // added to the same notebook is a change that undo takes back.
   useEffect(() => {
     const current = view.current;
-    if (!current || current.state.doc.toString() === value) return;
-    current.dispatch({ changes: { from: 0, to: current.state.doc.length, insert: value } });
+    if (!current) return;
+    const doc = current.state.doc.toString();
+    if (doc === value) return;
+    if (doc && value.startsWith(doc.replace(/\n*$/, ""))) {
+      current.dispatch({ changes: { from: 0, to: current.state.doc.length, insert: value } });
+      return;
+    }
+    // Its marks arrive with its first run.
+    current.setState(EditorState.create({ doc: value, extensions: extensionList.current }));
   }, [value]);
 
   useEffect(() => {

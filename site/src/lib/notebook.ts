@@ -188,9 +188,10 @@ export async function decodeSource(encoded: string): Promise<string> {
   return new Response(stream).text();
 }
 
-/* ---- The notebook the browser keeps ---- */
+/* ---- The notebooks the browser keeps ---- */
 
-/* What the next visit opens on, when its address holds no notebook. */
+/* What a notebook shows: its text, the line selected, Compare's other line,
+   Convert's format, Test's strings. */
 export type Saved = {
   source: string;
   line: string;
@@ -199,33 +200,55 @@ export type Saved = {
   inputs: string;
 };
 
-const SAVED_KEY = "notebook";
-/* The visitor's own notebook, set aside when they open an example. */
-const MINE_KEY = "notebook-mine";
+/* An open notebook, a tab: what it shows, its title, and the example it was
+   opened from, if any. */
+export type Tab = Saved & { id: string; title: string; example?: string };
+
+/* The open notebooks and the one on screen. */
+export type Workspace = { tabs: Tab[]; active: string };
+
+const WORKSPACE_KEY = "notebook-tabs";
+/* Before tabs: the notebook on screen, and the visitor's own one set aside
+   while an example was open. Read once, into tabs, then forgotten. */
+const OLD_KEYS = ["notebook-mine", "notebook"];
+
+const isSaved = (value: unknown): value is Saved =>
+  !!value && typeof (value as Saved).source === "string";
 
 /* Storage can be blocked or full: then nothing is kept. */
-function read(key: string): Saved | null {
+function read(key: string): unknown {
   try {
-    const value = JSON.parse(localStorage.getItem(key) ?? "null");
-    return value && typeof value.source === "string" ? value : null;
+    return JSON.parse(localStorage.getItem(key) ?? "null");
   } catch {
     return null;
   }
 }
 
-function write(key: string, value: Saved | null) {
+export function loadWorkspace(): Workspace | null {
+  const value = read(WORKSPACE_KEY) as Workspace | null;
+  const valid =
+    value &&
+    Array.isArray(value.tabs) &&
+    value.tabs.length > 0 &&
+    value.tabs.every((t) => isSaved(t) && typeof t.id === "string" && typeof t.title === "string");
+  if (!valid) return null;
+  return value.tabs.some((t) => t.id === value.active) ? value : { ...value, active: value.tabs[0].id };
+}
+
+export function saveWorkspace(workspace: Workspace) {
   try {
-    if (value) localStorage.setItem(key, JSON.stringify(value));
-    else localStorage.removeItem(key);
+    localStorage.setItem(WORKSPACE_KEY, JSON.stringify(workspace));
+    for (const key of OLD_KEYS) localStorage.removeItem(key);
   } catch {
     // Nothing is kept.
   }
 }
 
-export const loadSaved = () => read(SAVED_KEY);
-export const save = (value: Saved) => write(SAVED_KEY, value);
-export const loadMine = () => read(MINE_KEY);
-export const keepMine = (value: Saved | null) => write(MINE_KEY, value);
+/* The notebooks kept before tabs, the one last on screen last. */
+export const loadOldNotebooks = (): Saved[] => OLD_KEYS.map(read).filter(isSaved);
+
+/* A new tab's id. */
+export const newTabId = () => Math.random().toString(36).slice(2, 10);
 
 /* `pattern` as a notebook pattern: between slashes, each slash written `\/`
    (`lex_pattern` in wasm/src/notebook.rs reads it back). */
