@@ -1923,6 +1923,32 @@ diff = before.symmetric_difference(after)"#;
     }
 
     #[test]
+    fn large_automata_are_not_drawn() {
+        let draw = |pattern: &str| {
+            let request = json!({
+                "source": format!("t = /{pattern}/.complement()"),
+                "target": "t",
+                "analysis": { "kind": "convert", "format": "automaton" },
+            });
+            answer(serde_json::from_value(request).unwrap())
+        };
+        // 64 states, 128 transitions.
+        assert!(draw(".*a.{5}").is_ok());
+        // 512 states: Graphviz would freeze the page.
+        let Err(Failure(message)) = draw(".*a.{8}") else {
+            panic!("a 512-state automaton is drawn");
+        };
+        assert!(
+            message.starts_with("The automaton is too large to draw: it has 512 states"),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("Convert it to a pattern instead."),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn operations_list_every_operation_then_every_check() {
         let list: Vec<Value> = serde_json::from_str(&operations()).unwrap();
         assert_eq!(OPERATIONS.len() + CHECKS.len(), list.len());

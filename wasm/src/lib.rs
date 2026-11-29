@@ -29,6 +29,13 @@ const EXECUTION_TIMEOUT_MS: u64 = 10_000;
 /// runs on the visitor's machine.
 const MAX_NUMBER_OF_STATES: usize = 100_000;
 
+/// Largest automaton the page is given to draw. Graphviz lays it out on the
+/// page's main thread, and its time grows steeply: 64 states take about a
+/// second, 128 states about 17, and a few hundred freeze the tab. Past that
+/// size a drawing is unreadable anyway.
+const MAX_DRAWN_STATES: usize = 64;
+const MAX_DRAWN_TRANSITIONS: usize = 200;
+
 #[wasm_bindgen]
 extern "C" {
     /// `performance.now()`, available in workers as on the main thread.
@@ -215,7 +222,20 @@ fn term(term: Term, request: &Request) -> Result<Response, Failure> {
 /// `term` in `format`: see [`Request::format`].
 pub(crate) fn convert(term: Term, format: Option<&str>) -> Result<Response, Failure> {
     Ok(match format {
-        Some("automaton") => response("dot", term.minimize()?.to_automaton()?.to_dot()),
+        Some("automaton") => {
+            let minimal = term.minimize()?;
+            let automaton = minimal.to_automaton()?;
+            let states = automaton.number_of_states();
+            let transitions: usize = automaton.states().map(|s| automaton.out_degree(s)).sum();
+            if states > MAX_DRAWN_STATES || transitions > MAX_DRAWN_TRANSITIONS {
+                return Err(Failure(format!(
+                    "The automaton is too large to draw: it has {} states and {} transitions, and the demo draws up to {MAX_DRAWN_STATES} states and {MAX_DRAWN_TRANSITIONS} transitions. Convert it to a pattern instead.",
+                    group_thousands(states),
+                    group_thousands(transitions),
+                )));
+            }
+            response("dot", automaton.to_dot())
+        }
         None | Some("state_elimination") => response("regex", term.to_pattern()?),
         Some(model) => SYNTHESIZERS.with(|cell| match cell.borrow().get(model) {
             Some(synthesizer) => Ok(response("regex", term.to_pattern_with(synthesizer)?)),
