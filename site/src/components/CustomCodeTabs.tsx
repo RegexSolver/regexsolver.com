@@ -17,12 +17,15 @@ interface CustomCodeTabsProps {
       figure, where the tab strip's own rule does the separating. */
   flush?: boolean;
   onTabChange?: (value: string) => void;
+  /** Called with the copied tab's value. */
+  onCopy?: (value: string) => void;
 }
 
 export const CustomCodeTabs = ({
   tabs,
   flush = false,
   onTabChange,
+  onCopy,
 }: CustomCodeTabsProps) => {
   // Shared by every code block on the site: picking a language here switches
   // them all (see lib/codeLanguage.ts). A block without that language stays on
@@ -35,6 +38,7 @@ export const CustomCodeTabs = ({
   const handleCopy = () => {
     if (!activeTabData) return;
     navigator.clipboard.writeText(activeTabData.code);
+    onCopy?.(activeTabData.value);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };

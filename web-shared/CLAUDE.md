@@ -9,6 +9,9 @@ monorepo, where a console and a docs site shared it too; both are retired.
 - `./analytics` — `initAnalytics(posthog, {token, apiHost, source, debug})`: PostHog,
   cookieless and anonymous (`memory` persistence, no person profiles, no exception
   capture or session recording), so there is no consent to ask and no cookie banner.
+  `before_send` strips the query and fragment from this site's URLs (`$current_url`,
+  `$referrer`…): the demo keeps what a visitor typed there (`/demo/#nb=…`). Mark an
+  element `ph-no-capture` when its text or href can be what a visitor typed.
   `source` is registered as the `app` super property and the hostname-derived
   `environment` (`dev`/`prod`) as another. A `local` hostname (localhost / 127.0.0.1 /
   *.local) skips init: local dev never sends events. The site's privacy policy
@@ -25,7 +28,10 @@ and copied into the site's `public/` by `scripts/sync-brand.mjs` (the site's
 `predev`/`prebuild`) — see `brand/README.md` for the regenerate flow.
 - `gen_logo.py` → the lockup/mark SVGs, the favicon rasters, and `src/brand.ts`
 - `gen_og.py` → `brand/og/og-default.png`, the 1200x630 share card, copied to
-  `public/og-image.png` (the `og-docs`/`og-console` variants are unused leftovers)
+  `public/og-image.png`, and `brand/og/og-notebook.png`, the notebook page's card
+  (its headline, and the Routes example's failing check drawn as the editor draws it:
+  keep its lines real notebook output), copied to `public/og-notebook.png` (the
+  `og-docs`/`og-console` variants are unused leftovers)
 Both scripts need a venv + `brand/martian.ttf` + `brand/jetbrains.ttf`, gitignored
 build inputs; the generated SVG/PNG output is committed.
 

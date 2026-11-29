@@ -212,3 +212,181 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 export const rustTab = (code: string) => [
   { label: "Rust", value: "rust", language: "rust", code },
 ];
+
+/* A notebook line, as the engine reports it: its Rust statement, or the line
+   number of a line that does not parse. */
+export type NotebookLine = {
+  line: number;
+  name: string | null;
+  rust: string | null;
+  /** Its variable in the program (a name Rust keeps is renamed). */
+  rustName?: string | null;
+  check?: { passed: boolean; message: string } | null;
+};
+
+/* What the notebook's inspector shows: the program prints the same. */
+export type NotebookView = {
+  target: string;
+  /** Test's strings. */
+  inputs?: string[];
+  /** Strings' options: how many, the length range, the characters (one
+      character class, empty for any), and the order: shuffled by `seed`
+      (`random`) or shortest first. */
+  strings?: {
+    limit: number;
+    minLength: number;
+    maxLength: number | null;
+    charset: string;
+    order: "random" | "shortest";
+    seed: number;
+  };
+  /** Compare's other line. */
+  other?: string;
+  /** Convert's format: "automaton", "state_elimination" or a model name. */
+  format?: string;
+};
+
+/* Whether the notebook's program loads a model from the Hub, which needs the
+   crate's `neural-synthesis-hub` feature. */
+export const usesModel = (view: NotebookView) =>
+  view.format !== undefined &&
+  view.format !== "automaton" &&
+  view.format !== "state_elimination";
+
+/* How many strings Compare shows of each part (COMPARE_EXAMPLES in
+   wasm/src/notebook.rs). */
+const COMPARE_EXAMPLES = 5;
+
+/* The notebook as a program: each line's statement (written by the engine;
+   an `assert` line's is an `assert!`, commented out after why when it fails),
+   then what the inspector shows about the selected line, part by part. */
+export function generateNotebookSnippet(lines: NotebookLine[], view: NotebookView): string {
+  // The lines' variables: a name Rust keeps (`type`) is renamed (`type_`).
+  const variable = (name: string) => lines.find((l) => l.name === name)?.rustName ?? name;
+  const t = variable(view.target);
+  const imports = new Set(["use regexsolver::Term;"]);
+  // The program's own variables, never a variable a line has.
+  const names = new Set(lines.map((l) => l.rustName ?? l.name));
+  const local = (name: string) => {
+    let candidate = name;
+    for (let i = 2; names.has(candidate); i++) candidate = `${name}${i}`;
+    return candidate;
+  };
+  const parts: string[][] = [
+    [`println!("{:?}", ${t}.cardinality()?);`, `println!("{:?}", ${t}.length());`],
+  ];
+  const inputs = (view.inputs ?? []).filter((s) => s.length > 0).slice(0, 6);
+  if (inputs.length)
+    parts.push([
+      "// Test",
+      ...inputs.map((s) => `println!("{}", ${t}.is_match(${JSON.stringify(s)})?);`),
+    ]);
+  if (view.strings) {
+    const { limit, minLength, maxLength, charset, order, seed } = view.strings;
+    const part = ["// Strings"];
+    // The options' calls after GenerationOptions::new(): inline when there
+    // are none or one, bound to `options` one per line otherwise.
+    const calls: string[] = [];
+    if (order === "random") {
+      imports.add("use regexsolver::fast_automaton::{CharacterOrder, GenerationOptions, PathOrder};");
+      calls.push(
+        ".with_paths(PathOrder::Shuffled)",
+        ".with_characters(CharacterOrder::Shuffled)",
+        `.with_seed(${seed})`,
+      );
+    } else {
+      imports.add("use regexsolver::fast_automaton::GenerationOptions;");
+    }
+    if (minLength > 0) calls.push(`.with_min_length(${minLength})`);
+    if (maxLength !== null) calls.push(`.with_max_length(${maxLength})`);
+    if (charset.trim()) {
+      imports.add("use regexsolver::regex::RegularExpression;");
+      const characters = local("charset");
+      part.push(
+        `let RegularExpression::Character(${characters}) = RegularExpression::new(${literal(charset)})? else {`,
+        "    unreachable!(\"a character class\");",
+        "};",
+      );
+      calls.push(`.with_charset(${characters})`);
+    }
+    let options = `GenerationOptions::new()${calls.join("")}`;
+    if (calls.length > 1) {
+      const bound = local("options");
+      part.push(`let ${bound} = GenerationOptions::new()`, ...calls.map((c) => `    ${c}`));
+      part[part.length - 1] += ";";
+      options = bound;
+    }
+    part.push(
+      `for s in ${t}.minimize()?.generate_strings(${limit}, 0, ${options})? {`,
+      '    println!("{s}");',
+      "}",
+    );
+    parts.push(part);
+  }
+  if (view.other) {
+    const o = variable(view.other);
+    if (![...imports].some((i) => i.includes("GenerationOptions")))
+      imports.add("use regexsolver::fast_automaton::GenerationOptions;");
+    const examples = (expr: string) =>
+      `println!("{:?}", ${expr}.generate_strings(${COMPARE_EXAMPLES}, 0, GenerationOptions::new())?);`;
+    parts.push([
+      "// Compare",
+      `println!("{}", ${t}.equivalent(&${o})?);`,
+      `println!("{}", ${t}.subset(&${o})?);`,
+      `println!("{}", ${o}.subset(&${t})?);`,
+      examples(`${t}.difference(&${o})?`),
+      examples(`${t}.intersection([&${o}])?`),
+      examples(`${o}.difference(&${t})?`),
+    ]);
+  }
+  if (view.format === "automaton") {
+    parts.push(["// Convert", `println!("{}", ${t}.minimize()?.to_automaton()?.to_dot());`]);
+  } else if (view.format && usesModel(view)) {
+    imports.add("use regexsolver::neural_synthesis::{Device, NeuralSynthesizer};");
+    const synthesizer = local("synthesizer");
+    parts.push([
+      "// Convert",
+      `let ${synthesizer} = NeuralSynthesizer::from_hub(`,
+      `    "alexvbrdn/${view.format}",`,
+      "    Device::best_available(),",
+      ")?;",
+      `println!("{}", ${t}.minimize()?.to_pattern_with(&${synthesizer})?);`,
+    ]);
+  } else if (view.format) {
+    parts.push(["// Convert", `println!("{}", ${t}.minimize()?.to_pattern()?);`]);
+  }
+  // A failing check is left in as a comment: as code, it would stop the
+  // program before anything it prints.
+  const declarations = lines.flatMap((l) =>
+    !l.rust
+      ? [`// Line ${l.line} has an error and is left out.`]
+      : l.check && !l.check.passed
+        ? [`// Fails: ${l.check.message}`, `// ${l.rust}`]
+        : [l.rust],
+  );
+  const body = parts.flatMap((part) => ["", ...part]);
+  return `${[...imports].join("\n")}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+${[...declarations, ...body]
+  .map((line) => (line ? `    ${line}` : ""))
+  .join("\n")}
+    Ok(())
+}`;
+}
+
+/* The notebook's program as CustomCodeTabs tabs: main.rs and Cargo.toml. */
+export function notebookTabs(code: string, version: string, model: boolean) {
+  const dependency = model
+    ? `regexsolver = { version = "${version}", features = ["neural-synthesis-hub"] }`
+    : `regexsolver = "${version}"`;
+  return [
+    { label: "main.rs", value: "rust", language: "rust", code },
+    {
+      label: "Cargo.toml",
+      value: "toml",
+      language: "toml",
+      code: `[dependencies]\n${dependency}`,
+    },
+  ];
+}

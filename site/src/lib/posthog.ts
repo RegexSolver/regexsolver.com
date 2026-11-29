@@ -14,4 +14,9 @@ export const analyticsEnabled = initAnalytics(posthog, {
   debug: process.env.NODE_ENV === "development",
 });
 
+/* Captures `event` when analytics are on. Never pass pattern text. */
+export const track = (event: string, properties?: Record<string, unknown>) => {
+  if (analyticsEnabled) posthog.capture(event, properties);
+};
+
 export default posthog;

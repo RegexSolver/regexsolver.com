@@ -44,6 +44,24 @@ const detectEnvironment = (hostname: string): string => {
 };
 
 /**
+ * `value` without its query and fragment when it is a URL of this site: the
+ * demo keeps what a visitor typed there (`/demo/#nb=…`, `/demo/?op=…&a=…`),
+ * and no event may carry it.
+ */
+const withoutState = (value: unknown, origin: string): unknown =>
+  typeof value === "string" && value.startsWith(origin) ? value.replace(/[?#].*$/, "") : value;
+
+/** The event properties PostHog fills with this page's URLs. */
+const URL_PROPERTIES = [
+  "$current_url",
+  "$referrer",
+  "$initial_current_url",
+  "$initial_referrer",
+  "$session_entry_url",
+  "$prev_pageview_url",
+];
+
+/**
  * Initializes PostHog, cookieless and anonymous: nothing is stored on the
  * visitor's device and no person profile is created, so there is no consent
  * to ask for. The site's privacy policy (site/src/views/Privacy.tsx) says so;
@@ -76,6 +94,17 @@ export const initAnalytics = (
     // and end with the page.
     persistence: "memory",
     person_profiles: "identified_only",
+    // This site's URLs go without their query and fragment (`withoutState`).
+    // Elements marked `ph-no-capture` (the demo's, whose text can be what a
+    // visitor typed) are not autocaptured.
+    before_send: (event: { properties?: Record<string, unknown> } | null) => {
+      const properties = event?.properties;
+      if (properties)
+        for (const key of URL_PROPERTIES)
+          if (key in properties)
+            properties[key] = withoutState(properties[key], window.location.origin);
+      return event;
+    },
   });
 
   // Tag every event with its originating app and deployment environment (dev

@@ -31,6 +31,16 @@ export const OG_IMAGE = {
   type: "image/png",
 };
 
+/* The notebook's own card (/demo/): its headline, and the Routes example's
+   failing check with the string that breaks it. Same origin as OG_IMAGE. */
+export const OG_NOTEBOOK_IMAGE = {
+  url: "/og-notebook.png",
+  width: 1200,
+  height: 630,
+  alt: "RegexSolver Notebook: find the string that breaks your regex",
+  type: "image/png",
+};
+
 /**
  * BreadcrumbList structured data. This is what lets Google render the
  * `regexsolver.com › …` trail above a result's title instead of a bare URL.

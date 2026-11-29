@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import Prism from "prismjs";
 
 import "prismjs/components/prism-rust";
+import "prismjs/components/prism-toml";
 
 interface CodeBlockProps {
   code: string;

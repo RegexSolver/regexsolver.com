@@ -6,9 +6,11 @@
    this worker with files a browser cached from the previous one.
 
    Messages in:  { type: "preload" } — load the engine ahead of the first run
-                 { id, request, model? } — request is the demo form's JSON;
-                   model ({ name, url }) is the neural synthesis model its
-                   `format` names, loaded first
+                 { id, entry?, request, model? } — calls the engine's `entry`:
+                   "run" (the default; request is the demo form's JSON),
+                   "notebook" (request is a notebook request) or "operations"
+                   (no request); model ({ name, url }) is the neural synthesis
+                   model the request's `format` names, loaded first
    Messages out: { type: "progress", model, loaded, total } — a model download
                  { id, status: "running" } — the operation itself has started
                  { id, data } | { id, error, unavailable? } */
@@ -91,10 +93,10 @@ self.onmessage = async ({ data }) => {
     engine.catch(() => {});
     return;
   }
-  const { id, request, model } = data;
-  let run;
+  const { id, entry = "run", request, model } = data;
+  let glue;
   try {
-    ({ run } = await engine);
+    glue = await engine;
   } catch (err) {
     self.postMessage({
       id,
@@ -117,7 +119,7 @@ self.onmessage = async ({ data }) => {
   }
   self.postMessage({ id, status: "running" });
   try {
-    self.postMessage({ id, data: JSON.parse(run(request)) });
+    self.postMessage({ id, data: JSON.parse(glue[entry](request)) });
   } catch (err) {
     self.postMessage({ id, error: String(err?.message ?? err) });
   }

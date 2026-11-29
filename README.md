@@ -5,7 +5,8 @@ demo runs [regexsolver](https://github.com/RegexSolver/regexsolver) in the
 browser, compiled to WebAssembly: nothing is sent to a server.
 
 - `wasm/`: the demo's engine, a thin `wasm-bindgen` wrapper around the
-  `regexsolver` crate, with neural synthesis to turn automata into short
+  `regexsolver` crate (`src/notebook.rs` parses and runs the `/demo/`
+  notebook; `cargo test --target x86_64-unknown-linux-gnu` tests it), with neural synthesis to turn automata into short
   regexes (model: [`alexvbrdn/kleene2-5m-b16-t128`](https://huggingface.co/alexvbrdn/kleene2-5m-b16-t128),
   fetched from the Hugging Face Hub by the browser).
 - `site/`: the Next.js static export. `public/engine/worker.js` runs the engine

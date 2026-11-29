@@ -12,6 +12,9 @@
    Two inks on paper. Ink A is pattern A, ink B is pattern B,
    the overlap colour is the computed result. Nothing else gets a colour. */
 :root {
+    /* Native controls (a select's list, scrollbars) follow the theme. */
+    color-scheme: light;
+
     /* ---- Ground ---- */
     --paper: #FBFAF7;
     --ink: #141416;
@@ -79,6 +82,8 @@
    Ink values are lightened so every pair keeps WCAG AA on the dark ground;
    all tints recompute automatically because they mix against --paper. */
 .dark {
+    color-scheme: dark;
+
     --paper: #161619;
     --ink: #EDECE6;
     --mute: #98958C;
@@ -171,6 +176,56 @@
     font-feature-settings: "ss01";
 }
 
+/* The notebook's inline selects. Where a select's list can be styled
+   (customizable select, `appearance: base-select`), it gets the site's look:
+   padded rows on the popover ground, the hovered and chosen one in ink A.
+   Elsewhere the list stays native and follows `color-scheme`. */
+@supports (appearance: base-select) {
+    .select-list,
+    .select-list::picker(select) {
+        appearance: base-select;
+    }
+    .select-list {
+        border: none;
+        background: transparent;
+        padding: 0 1rem 0 0;
+        min-height: 0;
+    }
+    .select-list::picker-icon {
+        display: none;
+    }
+    .select-list::picker(select) {
+        margin-block: 6px;
+        padding: 4px;
+        border: 1px solid var(--rule);
+        border-radius: var(--radius);
+        background: var(--popover);
+        color: var(--ink);
+        box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 12%, transparent);
+        font-family: var(--font-code);
+        font-size: 0.8125rem;
+    }
+    .select-list option {
+        padding: 6px 12px;
+        border-radius: 2px;
+        background: transparent;
+        color: var(--ink);
+    }
+    .select-list option::checkmark {
+        display: none;
+    }
+    .select-list option:hover,
+    .select-list option:focus-visible {
+        background: var(--set-a-05);
+        color: var(--set-a);
+        outline: none;
+    }
+    .select-list option:checked {
+        color: var(--set-a);
+        font-weight: 500;
+    }
+}
+
 /* Semantic helpers — use these instead of reaching for a colour directly. */
 .is-input-a {
     color: var(--set-a);
@@ -180,6 +235,17 @@
 }
 .is-computed {
     color: var(--overlap);
+}
+
+/* The notebook inspector's header when it turns to another line: a tint
+   that fades, so the change is seen. */
+@keyframes nb-flash {
+    from {
+        background-color: var(--set-a-12);
+    }
+    to {
+        background-color: transparent;
+    }
 }
 
 /* Entrance animation for page heroes. Defined once here; Header used to

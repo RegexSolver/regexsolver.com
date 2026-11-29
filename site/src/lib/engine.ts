@@ -17,12 +17,15 @@ export type EngineResult = { type: string; value: unknown };
    engine error, retrying the same inputs may succeed. */
 export class EngineUnavailableError extends Error {}
 
+/* The visitor stopped the operation (`cancel`): not an answer either. */
+export class CancelledError extends EngineUnavailableError {}
+
 /* Longer than the engine's own timeout (EXECUTION_TIMEOUT_MS in wasm/src/lib.rs),
    counted from when the operation starts, not while the model downloads. */
 const RUN_TIMEOUT_MS = 15_000;
 
 type Pending = {
-  resolve: (result: EngineResult) => void;
+  resolve: (result: unknown) => void;
   reject: (err: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
 };
@@ -99,6 +102,16 @@ function getWorker(): Worker {
   return created;
 }
 
+/* Stops every operation under way by terminating the worker; each rejects
+   with a CancelledError. The next call starts a fresh worker, whose terms
+   are rebuilt from the requests. */
+export function cancel() {
+  if (!worker) return;
+  worker.terminate();
+  worker = null;
+  failAll(new CancelledError("Stopped."));
+}
+
 let preloaded: Worker | null = null;
 
 /* Starts the worker and its WebAssembly ahead of the first operation. Cheap
@@ -111,21 +124,63 @@ export function preloadEngine() {
   current.postMessage({ type: "preload" });
 }
 
-/* Runs one operation of the demo form; `request` is its JSON
-   ({operation, regex1, regex2?, min?, max?, limit?, offset?, pathOrder?,
-   characterOrder?, format?}). `model` is the model `format` names: the worker
+/* Calls the engine's `entry` (wasm/src/lib.rs, wasm/src/notebook.rs) with
+   `request`. `model` is the model the request's `format` names: the worker
    downloads it first, reporting through onModelProgress. Rejects with the
    engine's message on failure. */
-export function compute(request: string, model?: Model): Promise<EngineResult> {
+function call<T>(
+  entry: "run" | "notebook" | "operations",
+  request?: string,
+  model?: Model,
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, { resolve, reject });
+    pending.set(id, {
+      resolve: resolve as (result: unknown) => void,
+      reject,
+    });
     getWorker().postMessage({
       id,
+      entry,
       request,
       model: model && { name: model.name, url: modelUrl(model) },
     });
   });
+}
+
+/* Runs one operation of the demo form; `request` is its JSON
+   ({operation, regex1, regex2?, min?, max?, limit?, offset?, pathOrder?,
+   characterOrder?, format?}). */
+export function compute(request: string, model?: Model): Promise<EngineResult> {
+  return call("run", request, model);
+}
+
+/* Answers a notebook request ({source, target?, analysis: {kind, …}}, see
+   wasm/src/notebook.rs); the result's shape depends on `analysis.kind`. */
+export function notebook<T>(request: object, model?: Model): Promise<T> {
+  return call("notebook", JSON.stringify(request), model);
+}
+
+/* A method a notebook line can call: what autocomplete lists. An `operation`
+   returns a term; a `check` answers an `assert` line. `docs` is the method's
+   page on docs.rs, relative to the crate. */
+export type Operation = {
+  name: string;
+  kind: "operation" | "check";
+  args: string;
+  doc: string;
+  docs: string;
+};
+
+let operationList: Promise<Operation[]> | null = null;
+
+/* The operations the engine knows, asked once per page. */
+export function operations(): Promise<Operation[]> {
+  operationList ??= call<Operation[]>("operations").catch((err) => {
+    operationList = null;
+    throw err;
+  });
+  return operationList;
 }
 
 /* The models the browser holds already (the worker's Cache API store). */

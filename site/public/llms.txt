@@ -1,0 +1,27 @@
+# RegexSolver
+
+> RegexSolver is a Rust library (crate `regexsolver`, MIT) that treats regular expressions as sets of strings: intersection, union, difference and complement of regexes, equivalence and subset checks, counting and generating the strings a regex matches, and conversion of the result back to a regex.
+
+- [Home](https://regexsolver.com/): what the crate does, how to install it, an example
+- [RegexSolver Notebook](https://regexsolver.com/demo/): a free notebook for regexes in the browser, built on the crate
+- [API documentation](https://docs.rs/regexsolver)
+- [Source code](https://github.com/RegexSolver/regexsolver)
+- [crates.io](https://crates.io/crates/regexsolver)
+
+## RegexSolver Notebook
+
+A notebook for regular expressions at https://regexsolver.com/demo/. It runs in the browser (the crate compiled to WebAssembly); what you type is not sent to a server. One line per term:
+
+- `email = /[a-z]+@[a-z]+\.com/`: a pattern, named
+- `others = email.difference(gmail)`: an operation on lines above (union, intersection, difference, symmetric_difference, complement, concat, repeat)
+- `assert before.equivalent(after)`: a check (equivalent, subset, is_empty, is_total, is_finite, is_match), shown with the string that breaks it when it fails
+
+For each line it shows how many strings it matches, examples of them, how it compares with another line, and a regex for it. The notebook exports as a Rust program, and shares by link.
+
+Questions it answers:
+
+- Did an edit change what a regex matches? Swapping `[0-9]` for `\d` does: `\d` matches digits of every script.
+- Does a date pattern accept days that do not exist, such as November 31?
+- Which passwords pass every rule of a policy?
+- Do two routes of a URL router catch the same URL?
+- How many codes does a pattern allow?
