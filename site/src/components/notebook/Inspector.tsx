@@ -890,8 +890,29 @@ const ComparePart = (props: PartProps & { fixed?: boolean }) => {
   );
 };
 
+/* A pattern line's own pattern, as written between its slashes (`\/` read as
+   a slash), or null for a line computed from others. */
+const ownPattern = (source: string, line: LineStatus) => {
+  if (line.deps.length || !/: Term = /.test(line.rust ?? "")) return null;
+  const written = (source.split("\n")[line.line - 1] ?? "").match(/=\s*\/((?:\\.|[^\\/])*)\//);
+  return written ? written[1].replace(/\\\//g, "/") : null;
+};
+
+/* How long a pattern is beside the line's own: "4 characters shorter than
+   yours". */
+const againstYours = (length: number, yours: number) =>
+  length < yours
+    ? `${characters(yours - length)} shorter than yours`
+    : length > yours
+      ? `${characters(length - yours)} longer than yours`
+      : "as long as yours";
+
+/* For a line computed from others, "Write it as": a pattern for it, or its
+   automaton. For a pattern line, "Rewrite it as": another way to write the
+   strings it already matches, set beside the line's own pattern. */
 const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines }: PartProps) => {
   useAnswers();
+  const yours = ownPattern(source, line);
   const [cached, setCached] = useState<Set<string>>(() => new Set());
   const [download, setDownload] = useState<ModelProgress | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -924,20 +945,6 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
       .catch((err: Error) => setUnavailable(err instanceof CancelledError ? STOPPED : err.message));
   };
 
-  // Beside a model's pattern, the one state elimination writes, to compare.
-  const plainKey = analysisKey("convert", lineKey, "state_elimination");
-  const plain = model && answer?.data?.type === "regex" ? peek<Conversion>(plainKey) : undefined;
-  useEffect(() => {
-    if (!model || answer?.data?.type !== "regex" || peek(plainKey) || isRunning(plainKey)) return;
-    analyze(plainKey, {
-      source,
-      target: line.name,
-      analysis: { kind: "convert", format: "state_elimination" },
-    }).catch(() => {});
-    // `plainKey` follows the line; the model's answer starts it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plainKey, answer?.data, model]);
-
   const taken = new Set(lines.map((l) => l.name));
   let newName = `${line.name}_pattern`;
   for (let i = 2; taken.has(newName); i++) newName = `${line.name}_pattern${i}`;
@@ -948,7 +955,7 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
       id="convert"
       question={
         <>
-          Write it as
+          {yours === null ? "Write it as" : "Rewrite it as"}
           <InlineSelect label="Convert to" value={format} onChange={onFormat}>
             <option value="automaton">an automaton</option>
             <option value="state_elimination">a pattern, by state elimination</option>
@@ -962,7 +969,7 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
       }
       aside={
         <span className="flex items-center gap-4">
-          {answer?.data?.type === "regex" && (
+          {answer?.data?.type === "regex" && answer.data.value !== yours && (
             <button type="button" onClick={() => onAddLine(`${newName} = ${patternLiteral(answer.data!.value)}`)} className={action}>
               NEW LINE
             </button>
@@ -1032,15 +1039,13 @@ const ConvertPart = ({ lineKey, line, source, format, onFormat, onAddLine, lines
           </p>
           <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-xs text-muted-foreground">
             <span>{characters(answer.data.value.length)}</span>
-            {plain?.data &&
-              (plain.data.value.length > answer.data.value.length ? (
-                <span className="text-overlap">
-                  {Math.round((1 - answer.data.value.length / plain.data.value.length) * 100)}% shorter than by
-                  state elimination ({plain.data.value.length.toLocaleString("en-US")})
-                </span>
-              ) : (
-                <span>by state elimination: {characters(plain.data.value.length)}</span>
-              ))}
+            {yours !== null && (
+              <span className={answer.data.value.length < yours.length ? "text-overlap" : undefined}>
+                {answer.data.value === yours
+                  ? "the same pattern as yours"
+                  : againstYours(answer.data.value.length, yours.length)}
+              </span>
+            )}
           </p>
         </div>
       ) : (
