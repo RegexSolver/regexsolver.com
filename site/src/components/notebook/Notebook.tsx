@@ -367,13 +367,17 @@ export const Notebook = () => {
 
   // The browser tab names the notebook on screen, as an editor does its file.
   // Next writes the page's own title back after hydrating, so the head is
-  // watched and the notebook's title put back when it changes.
+  // watched and the notebook's title put back when it changes, but only on
+  // the notebook's address: leaving it (the logo, a link), Next writes the
+  // next page's title before this effect's cleanup runs, and putting the
+  // notebook's back would keep it on the next page.
   const activeTitle = tabs.find((t) => t.id === active)?.title;
   useEffect(() => {
     if (!activeTitle) return;
     const wanted = `Notebook - ${activeTitle} | RegexSolver`;
+    const onNotebook = () => /\/demo\/?$/.test(window.location.pathname);
     const apply = () => {
-      if (document.title !== wanted) document.title = wanted;
+      if (onNotebook() && document.title !== wanted) document.title = wanted;
     };
     apply();
     const observer = new MutationObserver(apply);
