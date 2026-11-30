@@ -261,7 +261,11 @@ export const Notebook = () => {
         format: format ?? valid(legacy.format) ?? DEFAULT_FORMAT,
         inputs: "",
       };
-      return { n, title: "Shared", from: "legacy" };
+      // Named after its operation, as the home page's demo calls it:
+      // "Intersection", "Symmetric difference".
+      const op = (params.get("op") ?? "").replace(/_/g, " ");
+      const title = op ? op[0].toUpperCase() + op.slice(1) : "Shared";
+      return { n, title, from: "legacy" };
     };
     const hashParams = () => new URLSearchParams(window.location.hash.slice(1));
     const load = async () => {
@@ -275,14 +279,15 @@ export const Notebook = () => {
         list = stored.tabs;
         shown = stored.active;
       } else {
-        // The notebooks kept before tabs, or the first example.
+        // The notebooks kept before tabs, or the first example: unless a
+        // link brought the visitor, whose notebook is then the only tab.
         list = [];
         for (const n of loadOldNotebooks())
           if (!list.some((t) => t.source === n.source))
             list.push({ ...n, id: newTabId(), title: uniqueTitle(titleOf(n.source, "My notebook"), list) });
-        if (list.length === 0)
+        if (list.length === 0 && !found)
           list = [{ ...fromExample(INITIAL), id: newTabId(), title: INITIAL.tab, example: INITIAL.id }];
-        shown = list[list.length - 1].id;
+        shown = list.at(-1)?.id ?? "";
       }
       if (found) {
         const same = list.find((t) => t.source === found.n.source);
